@@ -28,7 +28,6 @@ jobs:
         id: ver
         run: |
           MAJOR="${{ inputs.major_version || '1' }}"
-          # Keep strictly numeric major version
           if ! [[ "$MAJOR" =~ ^[0-9]+$ ]]; then
             MAJOR="1"
           fi
@@ -56,98 +55,49 @@ jobs:
       - name: Install NPM dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
-      - name: Verify TypeScript & Build Website + PWA Bundle
-        env:
-          CAPACITOR_BUILD: 'true'
-        run: |
-          npm run lint
-          npm run build
+      - name: Verify TypeScript
+        run: npm run lint
 
-      - name: Upload Website & PWA Production Bundle
+      - name: 1. Build Website & PWA Bundle (Isolated in dist/)
+        run: |
+          rm -rf dist
+          npm run build
+          test -f dist/index.html
+          test -f dist/manifest.json
+          test -f dist/sw.js
+          echo "Verified Website + PWA bundle in dist/ (includes manifest.json & sw.js)."
+
+      - name: Upload 1. Website & PWA Production Bundle
         uses: actions/upload-artifact@v7
         with:
-          name: MS-Ai-Website-and-PWA-Bundle
+          name: MS-Ai-Website-and-PWA-Bundle-v${{ env.APP_VERSION_NAME }}
           path: dist/
           if-no-files-found: error
 
-      - name: Install Capacitor 7 Native Android Bridge (Java 21 Compatible)
+      - name: 2. Build Native Android Web Bundle (Isolated in www/ — Zero PWA Files)
+        env:
+          CAPACITOR_BUILD: 'true'
+        run: |
+          rm -rf www
+          npm run build
+          test -f www/index.html
+          if [ -f www/sw.js ] || [ -f www/manifest.json ] || [ -d www/assets/aistudio ]; then
+            echo "ERROR: PWA or dev files leaked into Native Android bundle (www/)!"
+            ls -la www/
+            exit 1
+          fi
+          if grep -q "manifest.json" www/index.html; then
+            echo "ERROR: manifest.json link leaked into www/index.html!"
+            exit 1
+          fi
+          echo "Verified isolated Native Android bundle in www/ (0 PWA files, 0 manifest links)."
+
+      - name: Install Capacitor 7 Native Android Bridge
         run: |
           npm install --no-save --legacy-peer-deps @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
-          if [ ! -d "android" ]; then
-            npx cap add android
-          fi
+          rm -rf android
+          npx cap add android
           npx cap sync android
-
-      - name: Configure Android Manifest Permissions & App Version
-        run: |
-          node -e '
-            const fs = require("fs");
-
-            // 1. Update AndroidManifest.xml permissions (Internet, Mic, Camera, Notifications)
-            const manifestPath = "android/app/src/main/AndroidManifest.xml";
-            if (fs.existsSync(manifestPath)) {
-              let xml = fs.readFileSync(manifestPath, "utf8");
-              const perms = [
-                "android.permission.INTERNET",
-                "android.permission.ACCESS_NETWORK_STATE",
-                "android.permission.RECORD_AUDIO",
-                "android.permission.MODIFY_AUDIO_SETTINGS",
-                "android.permission.CAMERA",
-                "android.permission.POST_NOTIFICATIONS",
-              ];
-              const missing = perms
-                .filter((p) => !xml.includes(p))
-                .map((p) => `    <uses-permission android:name="${p}" />`)
-                .join("\n");
-              if (missing) {
-                xml = xml.replace("<application", `${missing}\n    <application`);
-              }
-              if (!xml.includes("usesCleartextTraffic")) {
-                xml = xml.replace("<application", `<application android:usesCleartextTraffic="true"`);
-              }
-              fs.writeFileSync(manifestPath, xml, "utf8");
-            }
-
-            // 2. Patch android/app/build.gradle with versionCode, versionName & release signingConfig
-            const gradlePath = "android/app/build.gradle";
-            if (fs.existsSync(gradlePath)) {
-              let gradle = fs.readFileSync(gradlePath, "utf8");
-              const vCode = process.env.APP_VERSION_CODE;
-              const vName = process.env.APP_VERSION_NAME;
-              gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${vCode}`);
-              gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${vName}"`);
-
-              if (!gradle.includes("signingConfigs")) {
-                gradle = gradle.replace(
-                  /buildTypes\s*\{\s*release\s*\{/,
-                  `signingConfigs {\n        release {\n            storeFile file("ms-ai-release.keystore")\n            storePassword System.getenv("SIGN_STORE_PASS") ?: "msai123456"\n            keyAlias System.getenv("SIGN_KEY_ALIAS") ?: "msai"\n            keyPassword System.getenv("SIGN_KEY_PASS") ?: "msai123456"\n        }\n    }\n    buildTypes {\n        release {\n            signingConfig signingConfigs.release`
-                );
-              }
-              fs.writeFileSync(gradlePath, gradle, "utf8");
-              console.log(`Configured Android build.gradle -> versionName=${vName}, versionCode=${vCode}`);
-            }
-          '
-
-      - name: Apply MS-@i Native App Icon to Android Launcher Resources
-        run: |
-          if [ -f "public/pwa-512x512.png" ] && [ -d "android/app/src/main/res" ]; then
-            for dir in android/app/src/main/res/mipmap-*; do
-              if [ -d "$dir" ]; then
-                cp public/pwa-512x512.png "$dir/ic_launcher.png" 2>/dev/null || true
-                cp public/pwa-512x512.png "$dir/ic_launcher_round.png" 2>/dev/null || true
-                if [ -f "public/pwa-maskable-512x512.png" ]; then
-                  cp public/pwa-maskable-512x512.png "$dir/ic_launcher_foreground.png" 2>/dev/null || true
-                fi
-              fi
-            done
-            mkdir -p android/app/src/main/res/values
-            cat << 'EOF' > android/app/src/main/res/values/ic_launcher_background.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <color name="ic_launcher_background">#161617</color>
-          </resources>
-          EOF
-          fi
 
       - name: Setup Java JDK 21 (Node 24 Action Runtime)
         uses: actions/setup-java@v5
@@ -160,12 +110,25 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
-          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
-          if [ -x "$SDKMANAGER" ]; then
+          SDKMANAGER=""
+          for candidate in \
+            "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" \
+            "${SDK_ROOT}/cmdline-tools/bin/sdkmanager" \
+            "${SDK_ROOT}/tools/bin/sdkmanager"; do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -n "$SDKMANAGER" ]; then
+            set +o pipefail
             yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
             "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" >/dev/null 2>&1 || true
           fi
           echo "Using Android SDK at ${SDK_ROOT}"
+
+      - name: Configure Android Manifest, Version & Launcher Icons (Safe Mode)
+        run: node scripts/configure-android-project.mjs
 
       - name: Restore Persistent Signing Keystore Cache (Ensures In-Place Updates)
         uses: actions/cache@v5
@@ -184,7 +147,7 @@ jobs:
         run: |
           mkdir -p ~/.msai-keystore
           CACHE_KS="$HOME/.msai-keystore/ms-ai-release.keystore"
-          APP_KS="android/app/ms-ai-release.keystore"
+          APP_KS="$PWD/android/app/ms-ai-release.keystore"
 
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "Using permanent signing keystore from GitHub Secrets."
@@ -214,35 +177,78 @@ jobs:
             echo "SIGN_KEY_ALIAS=msai" >> "$GITHUB_ENV"
             echo "SIGN_KEY_PASS=msai123456" >> "$GITHUB_ENV"
           fi
+          echo "SIGN_KEYSTORE_PATH=${APP_KS}" >> "$GITHUB_ENV"
 
       - name: Build & Sign Native Android Release APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace
+          ./gradlew assembleRelease \
+            -Pandroid.injected.signing.store.file="${SIGN_KEYSTORE_PATH}" \
+            -Pandroid.injected.signing.store.password="${SIGN_STORE_PASS}" \
+            -Pandroid.injected.signing.key.alias="${SIGN_KEY_ALIAS}" \
+            -Pandroid.injected.signing.key.password="${SIGN_KEY_PASS}" \
+            --no-daemon --stacktrace
 
-      - name: Collect & Verify Signed APK (MS-i-workspace.apk)
+      - name: Collect, Align, Sign (if needed) & Verify MS-i-workspace.apk
         run: |
           mkdir -p apk-output
-          RELEASE_APK="android/app/build/outputs/apk/release/app-release.apk"
-          if [ ! -f "$RELEASE_APK" ]; then
-            echo "Error: Signed release APK not found at $RELEASE_APK"
+          SIGNED_APK="android/app/build/outputs/apk/release/app-release.apk"
+          UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          OUT_APK="apk-output/${APK_NAME}"
+
+          ZIPALIGN=$(find "${ANDROID_HOME}/build-tools" -name zipalign 2>/dev/null | sort -V | tail -n 1 || true)
+          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+
+          if [ -f "$SIGNED_APK" ]; then
+            cp "$SIGNED_APK" "$OUT_APK"
+          elif [ -f "$UNSIGNED_APK" ]; then
+            echo "Signing app-release-unsigned.apk with zipalign + apksigner..."
+            ALIGNED_APK="apk-output/aligned.apk"
+            if [ -n "$ZIPALIGN" ] && [ -x "$ZIPALIGN" ]; then
+              "$ZIPALIGN" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+            else
+              cp "$UNSIGNED_APK" "$ALIGNED_APK"
+            fi
+            if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+              "$APKSIGNER" sign \
+                --ks "${SIGN_KEYSTORE_PATH}" \
+                --ks-pass "pass:${SIGN_STORE_PASS}" \
+                --ks-key-alias "${SIGN_KEY_ALIAS}" \
+                --key-pass "pass:${SIGN_KEY_PASS}" \
+                --out "$OUT_APK" \
+                "$ALIGNED_APK"
+              rm -f "$ALIGNED_APK"
+            else
+              jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
+                -keystore "${SIGN_KEYSTORE_PATH}" \
+                -storepass "${SIGN_STORE_PASS}" \
+                -keypass "${SIGN_KEY_PASS}" \
+                "$ALIGNED_APK" "${SIGN_KEY_ALIAS}"
+              mv "$ALIGNED_APK" "$OUT_APK"
+            fi
+          else
+            echo "Error: No release APK produced!"
             ls -la android/app/build/outputs/apk/release/ || true
             exit 1
           fi
-          cp "$RELEASE_APK" "apk-output/${APK_NAME}"
-          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --print-certs "apk-output/${APK_NAME}"
-          else
-            jarsigner -verify "apk-output/${APK_NAME}"
-          fi
-          ls -lh "apk-output/${APK_NAME}"
 
-      - name: Upload Direct Non-Zipped APK Artifact (MS-i-workspace.apk)
+          # Verify signature & verify ZERO PWA files inside APK assets
+          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$OUT_APK"
+          else
+            jarsigner -verify "$OUT_APK"
+          fi
+          if unzip -l "$OUT_APK" | grep -E "assets/public/(sw\.js|manifest\.json)$"; then
+            echo "ERROR: PWA files found inside Native Android APK!"
+            exit 1
+          fi
+          echo "Verified signed MS-i-workspace.apk with ZERO PWA files inside."
+          ls -lh "$OUT_APK"
+
+      - name: Upload 2. Direct Non-Zipped Native APK Artifact (MS-i-workspace.apk)
         uses: actions/upload-artifact@v7
         with:
-          name: MS-i-workspace-v${{ env.APP_VERSION_NAME }}
           path: apk-output/${{ env.APK_NAME }}
           archive: false
           if-no-files-found: error
@@ -264,6 +270,7 @@ jobs:
           | **২. সরাসরি অ্যাপ ডাউনলোড / আপডেট (সর্বশেষ সংস্করণ)** | [⚡ সর্বশেষ APK সরাসরি ডাউনলোড করুন](${LATEST_URL}) | সবসময় সর্বশেষ সফল বিল্ডের সরাসরি লিংক |
 
           > **একবার ইনস্টল করলেই হবে — অ্যাপ ডিলিট না করেই নতুন ভার্সন সরাসরি আপডেট হবে।**
+          > **নোট:** ওয়েবসাইট/PWA (`dist/`) এবং নেটিভ Android APK (`www/` — PWA ফাইল ছাড়া) আলাদাভাবে একসাথে আপডেট হয়েছে।
           EOF
 
           if gh release view "${APP_TAG_NAME}" >/dev/null 2>&1; then
@@ -271,6 +278,7 @@ jobs:
             gh release edit "${APP_TAG_NAME}" --title "MS-@i v${APP_VERSION_NAME}" --notes-file release-notes.md --latest
           else
             gh release create "${APP_TAG_NAME}" "apk-output/${APK_NAME}" \
+              --target "${GITHUB_SHA}" \
               --title "MS-@i v${APP_VERSION_NAME}" \
               --notes-file release-notes.md \
               --latest
@@ -290,4 +298,5 @@ jobs:
           | **২. সরাসরি অ্যাপ ডাউনলোড / আপডেট (সর্বশেষ সংস্করণ)** | [⚡ সর্বশেষ APK সরাসরি ডাউনলোড করুন](${LATEST_URL}) | সবসময় সর্বশেষ সফল বিল্ডের সরাসরি লিংক |
 
           **একবার ইনস্টল করলেই হবে — অ্যাপ ডিলিট না করেই সরাসরি নতুন ভার্সন আপডেট হবে।**
+          *(PWA বান্ডেল `dist/` এবং নেটিভ Android APK `www/` সম্পূর্ণ আলাদা রেখে একসাথে আপডেট করা হয়েছে।)*
           EOF

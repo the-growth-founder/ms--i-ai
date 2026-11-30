@@ -7,31 +7,77 @@ import {defineConfig} from 'vite';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+const PWA_ONLY_FILES = [
+  'manifest.json',
+  'sw.js',
+  'pwa-192x192.png',
+  'pwa-512x512.png',
+  'pwa-maskable-512x512.png',
+  'apple-touch-icon.png',
+];
+
 export default defineConfig(() => {
+  const isNativeBuild = process.env.CAPACITOR_BUILD === 'true';
+  const outDirName = isNativeBuild ? 'www' : 'dist';
+
   return {
-    base: process.env.CAPACITOR_BUILD === 'true' ? './' : '/',
+    base: isNativeBuild ? './' : '/',
+    define: {
+      __IS_NATIVE_BUILD__: JSON.stringify(isNativeBuild),
+    },
+    build: {
+      outDir: outDirName,
+      emptyOutDir: true,
+    },
     plugins: [
       react(),
       tailwindcss(),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds, and mirrors dist/ to www/ for Capacitor/Cordova APK builders.
       {
-        name: 'copy-unbundled-src-assets',
+        name: 'separate-pwa-and-native-builds',
         apply: 'build',
+        transformIndexHtml(html: string): string {
+          if (!isNativeBuild) {
+            return html;
+          }
+          // Strip PWA manifest and web-app install meta tags from Native APK HTML
+          return html
+            .replace(/^\s*<link\s+rel="manifest"[^>]*>\s*\r?\n?/gm, '')
+            .replace(/^\s*<link\s+rel="apple-touch-icon"[^>]*>\s*\r?\n?/gm, '')
+            .replace(/^\s*<meta\s+name="mobile-web-app-capable"[^>]*>\s*\r?\n?/gm, '')
+            .replace(/^\s*<meta\s+name="apple-mobile-web-app-[^"]*"[^>]*>\s*\r?\n?/gm, '');
+        },
         closeBundle(error?: Error): void {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const wwwDir = path.resolve(__dirname, 'www');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
-          const distAssets = path.resolve(distDir, 'src/assets');
-          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          const targetDir = path.resolve(__dirname, outDirName);
+          if (!fs.existsSync(targetDir)) {
+            return;
           }
-          if (fs.existsSync(distDir)) {
-            fs.cpSync(distDir, wwwDir, {recursive: true, force: true});
+
+          // Copy unbundled src/assets if present
+          const srcAssets = path.resolve(__dirname, 'src/assets');
+          if (fs.existsSync(srcAssets)) {
+            fs.cpSync(srcAssets, path.resolve(targetDir, 'src/assets'), {
+              recursive: true,
+              force: true,
+            });
+          }
+
+          // Remove dev-only reference attachments from production bundles
+          const devUploadsDir = path.resolve(targetDir, 'assets/aistudio');
+          if (fs.existsSync(devUploadsDir)) {
+            fs.rmSync(devUploadsDir, {recursive: true, force: true});
+          }
+
+          // Guarantee ZERO PWA files enter the Native Android APK bundle (www/)
+          if (isNativeBuild) {
+            for (const file of PWA_ONLY_FILES) {
+              const p = path.resolve(targetDir, file);
+              if (fs.existsSync(p)) {
+                fs.rmSync(p, {force: true});
+              }
+            }
           }
         },
       },
