@@ -182,7 +182,9 @@ class MSNativeBridge(
             "biometricSave",
             "biometricUnlock",
             "dailyBrief",
-            "ocr"
+            "ocr",
+            "saveState",
+            "loadState"
         ).forEach { list.put(it) }
         return list.toString()
     }
@@ -208,6 +210,8 @@ class MSNativeBridge(
                     "biometricUnlock" -> handleBiometricUnlock(id)
                     "dailyBrief" -> handleDailyBrief(id, args)
                     "ocr" -> handleOcr(id, args)
+                    "saveState" -> handleSaveState(id, args)
+                    "loadState" -> handleLoadState(id)
                     else -> rejectJs(id, "Unsupported native method: $method")
                 }
             } catch (e: Exception) {
@@ -917,6 +921,60 @@ class MSNativeBridge(
             .addOnFailureListener { e ->
                 rejectJs(id, e.message ?: "OCR failed")
             }
+    }
+
+    // ==================== 13. NATIVE PERSISTENT STATE (filesDir Atomic Backup) ====================
+
+    private val stateFileLock = Any()
+
+    private fun handleSaveState(id: String, args: JSONObject) {
+        val data = args.optString("data", "")
+        if (data.isBlank()) {
+            rejectJs(id, "Empty state")
+            return
+        }
+        synchronized(stateFileLock) {
+            val dir = activity.filesDir
+            val primary = File(dir, "msai_state.json")
+            val backup = File(dir, "msai_state.json.bak")
+            val temp = File(dir, "msai_state.json.tmp")
+
+            temp.writeText(data, Charsets.UTF_8)
+            if (primary.exists() && primary.length() > 2) {
+                try {
+                    primary.copyTo(backup, overwrite = true)
+                } catch (_: Throwable) {
+                }
+            }
+            if (!temp.renameTo(primary)) {
+                temp.copyTo(primary, overwrite = true)
+                temp.delete()
+            }
+        }
+        resolveJs(id, JSONObject().put("ok", true).toString())
+    }
+
+    private fun handleLoadState(id: String) {
+        val data = synchronized(stateFileLock) {
+            val dir = activity.filesDir
+            val primary = File(dir, "msai_state.json")
+            val backup = File(dir, "msai_state.json.bak")
+            val primaryText = try {
+                if (primary.exists() && primary.length() > 2) primary.readText(Charsets.UTF_8) else ""
+            } catch (_: Throwable) {
+                ""
+            }
+            if (primaryText.isNotBlank()) {
+                primaryText
+            } else {
+                try {
+                    if (backup.exists() && backup.length() > 2) backup.readText(Charsets.UTF_8) else ""
+                } catch (_: Throwable) {
+                    ""
+                }
+            }
+        }
+        resolveJs(id, JSONObject().put("data", data).toString())
     }
 
     // ==================== JS Bridge Helpers (Main Thread, Safe Escaping) ====================

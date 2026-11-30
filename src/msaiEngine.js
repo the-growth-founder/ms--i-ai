@@ -763,9 +763,9 @@ async function voiceTurn(said){const r=voiceModel();if(!r){vState('Connect an AI
  finally{vCtrl=null}
  st.end(()=>{if(voiceOn&&!vMuted)setTimeout(vListen,280)})}
 /* ============ storage: never lose data on refresh ============ */
-async function flushSave(){if(!booted)return;clearTimeout(saveT);const data=await sealed();if(useIDB){try{await idb.set('state',data);try{localStorage.removeItem(KEY)}catch{}fileSave(data);return}catch(e){useIDB=false}}try{localStorage.setItem(KEY,data)}catch(e){toast('Storage full — clear old chats')}fileSave(data)}
+async function flushSave(){if(!booted)return;clearTimeout(saveT);const data=await sealed();if(nbHas('saveState'))nbCall('saveState',{data}).catch(()=>{});if(useIDB){try{await idb.set('state',data);try{localStorage.removeItem(KEY)}catch{}fileSave(data);return}catch(e){useIDB=false}}try{localStorage.setItem(KEY,data)}catch(e){toast('Storage full — clear old chats')}fileSave(data)}
 addEventListener('pagehide',flushSave);document.addEventListener('visibilitychange',()=>{if(document.hidden)flushSave()});
-async function storageWorks(){try{if(useIDB){await idb.set('probe','1');return (await idb.get('probe'))==='1'}}catch{}try{localStorage.setItem(KEY+'.p','1');const ok=localStorage.getItem(KEY+'.p')==='1';localStorage.removeItem(KEY+'.p');return ok}catch{return false}}
+async function storageWorks(){if(nbHas('saveState'))return true;try{if(useIDB){await idb.set('probe','1');return (await idb.get('probe'))==='1'}}catch{}try{localStorage.setItem(KEY+'.p','1');const ok=localStorage.getItem(KEY+'.p')==='1';localStorage.removeItem(KEY+'.p');return ok}catch{return false}}
 
 /* ============ save to a file on this phone ============ */
 let fileH=null,fileState='off',fileT=0;// off | on | paused | unsupported
@@ -1417,7 +1417,7 @@ PAGES.dbmon=()=>{const size=stateSize();const day=S.logs.filter(l=>l.l==='e'&&Da
 BIND.dbmon=pg=>{pg.querySelector('#cp').onclick=()=>{let n=0;S.chats.slice(5).forEach(c=>c.msgs.forEach(m=>{if(m.images?.length){m.images=[];n++}if(m.atts)m.atts=m.atts.map(x=>x.kind==='img'?{kind:'doc',name:'image'}:x);if(m.docText){m.docText='';n++}}));save();toast(`Compacted ${n} messages`);renderPage()}};
 
 /* ============ start ============ */
-(async()=>{try{navigator.storage?.persist?.()}catch{}try{const d=await idb.get('state');booted=true;if(d){const o=JSON.parse(d);S={...structuredClone(DEF),...o,settings:{...DEF.settings,...(o.settings||{})},usage:{...DEF.usage,...(o.usage||{})},tiers:{...DEF.tiers,...(o.tiers||{})}};applyTheme();updateGlobe();if(S.cur&&!cur())S.cur=null;fixJobs();renderThread();updateModelBtn()}else save()}catch{useIDB=false;booted=true}
+(async()=>{try{navigator.storage?.persist?.()}catch{}try{let d=null;try{d=await idb.get('state')}catch{useIDB=false}if(nbHas('loadState')){try{const nr=await nbCall('loadState',{});const nd=nr?.data;if(nd){let useNative=!d;if(!useNative&&d){try{const po=JSON.parse(d),no=JSON.parse(nd);if(!(po.providers?.length)&&!(po.chats?.length)&&((no.providers?.length)||(no.chats?.length)))useNative=true}catch{useNative=true}}if(useNative){d=nd;try{await idb.set('state',nd)}catch{}}}}catch{}}booted=true;if(d){const o=JSON.parse(d);S={...structuredClone(DEF),...o,settings:{...DEF.settings,...(o.settings||{})},usage:{...DEF.usage,...(o.usage||{})},tiers:{...DEF.tiers,...(o.tiers||{})}};applyTheme();updateGlobe();if(S.cur&&!cur())S.cur=null;fixJobs();renderThread();updateModelBtn();if(nbHas('saveState'))flushSave()}else save()}catch{useIDB=false;booted=true}
  if(!(await storageWorks())){await dialog({title:'MS-@i cannot save here',text:'This way of opening the file does not allow saving, so keys and chats are lost on refresh. Open MS-@i in Chrome from a web link, or use Settings → Save to a file on this phone.',ok:'OK'})}
  if(S.lock)await unlockKeys();
  S.chats.forEach(c=>c.msgs.forEach(m=>{if(m.images&&m.atts)delete m.images}));
