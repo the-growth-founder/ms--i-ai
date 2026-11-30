@@ -63,14 +63,8 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        setTheme(R.style.Theme_MSAi)
         super.onCreate(savedInstanceState)
-
-        window.statusBarColor = Color.parseColor("#161617")
-        window.navigationBarColor = Color.parseColor("#161617")
-        WindowCompat.getInsetsController(window, window.decorView)?.apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
-        }
 
         permissionLauncher = registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
@@ -129,6 +123,19 @@ class MainActivity : AppCompatActivity() {
         webView = WebView(this)
         webView.setBackgroundColor(Color.parseColor("#161617"))
         setContentView(webView)
+
+        try {
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+            @Suppress("DEPRECATION")
+            window.statusBarColor = Color.parseColor("#161617")
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = Color.parseColor("#161617")
+            WindowCompat.getInsetsController(window, window.decorView).apply {
+                isAppearanceLightStatusBars = false
+                isAppearanceLightNavigationBars = false
+            }
+        } catch (_: Throwable) {
+        }
 
         bridge = MSNativeBridge(this, webView)
 
@@ -339,19 +346,29 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        handleIncomingIntent(intent)
+        try {
+            handleIncomingIntent(intent)
+        } catch (_: Throwable) {
+        }
         webView.loadUrl(START_URL)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingIntent(intent)
+        try {
+            handleIncomingIntent(intent)
+        } catch (_: Throwable) {
+        }
     }
 
     override fun onDestroy() {
-        bridge.destroy()
-        webView.destroy()
+        if (::bridge.isInitialized) {
+            bridge.destroy()
+        }
+        if (::webView.isInitialized) {
+            webView.destroy()
+        }
         super.onDestroy()
     }
 

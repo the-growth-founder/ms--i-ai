@@ -148,6 +148,13 @@ if (fs.existsSync(shortcutsSrc)) {
     'utf8'
   );
 
+  // Create guaranteed AppCompat NoActionBar theme (prevents Theme.SplashScreen crash on AppCompatActivity!)
+  fs.writeFileSync(
+    path.join(valuesDir, 'msai_theme.xml'),
+    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <style name="Theme.MSAi" parent="Theme.AppCompat.DayNight.NoActionBar">\n        <item name="android:windowBackground">#161617</item>\n        <item name="android:statusBarColor">#161617</item>\n        <item name="android:navigationBarColor">#161617</item>\n    </style>\n</resources>\n`,
+    'utf8'
+  );
+
   // Ensure FileProvider supports external-files-path & cache-path for camera capture
   const filePathsXml = path.join(xmlDir, 'file_paths.xml');
   if (fs.existsSync(filePathsXml)) {
@@ -160,13 +167,34 @@ if (fs.existsSync(shortcutsSrc)) {
       fs.writeFileSync(filePathsXml, fp, 'utf8');
     }
   }
-  console.log('Installed Android launcher shortcuts & FileProvider paths.');
+  console.log('Installed Theme.MSAi, Android launcher shortcuts & FileProvider paths.');
 }
 
-// 6. Configure AndroidManifest.xml (Permissions, TTS/STT Queries, Intents, Shortcuts, Service, Receivers)
+// Keep @JavascriptInterface methods safe from R8/ProGuard stripping
+const proguardPath = path.join(androidDir, 'app/proguard-rules.pro');
+if (fs.existsSync(proguardPath)) {
+  let pg = fs.readFileSync(proguardPath, 'utf8');
+  if (!pg.includes('MSNativeBridge')) {
+    pg += `\n-keepattributes *Annotation*\n-keepclassmembers class com.msai.app.MSNativeBridge {\n    @android.webkit.JavascriptInterface <methods>;\n}\n`;
+    fs.writeFileSync(proguardPath, pg, 'utf8');
+  }
+}
+
+// 6. Configure AndroidManifest.xml (Theme.MSAi, Permissions, TTS/STT Queries, Intents, Shortcuts, Service, Receivers)
 const manifestPath = path.join(androidDir, 'app/src/main/AndroidManifest.xml');
 if (fs.existsSync(manifestPath)) {
   let xml = fs.readFileSync(manifestPath, 'utf8');
+
+  // CRITICAL: Replace Capacitor's Theme.SplashScreen launch theme with AppCompat Theme.MSAi
+  // so MainActivity (AppCompatActivity) NEVER crashes with IllegalStateException on launch!
+  if (xml.includes('@style/AppTheme.NoActionBarLaunch')) {
+    xml = xml.replace(/@style\/AppTheme\.NoActionBarLaunch/g, '@style/Theme.MSAi');
+  } else if (!xml.includes('@style/Theme.MSAi')) {
+    xml = xml.replace(
+      /(<activity\b[^>]*MainActivity[^>]*)(>)/,
+      '$1 android:theme="@style/Theme.MSAi"$2'
+    );
+  }
 
   const perms = [
     'android.permission.INTERNET',
@@ -216,7 +244,7 @@ if (fs.existsSync(manifestPath)) {
   }
 
   fs.writeFileSync(manifestPath, xml, 'utf8');
-  console.log('Configured AndroidManifest.xml with permissions, queries, intents, shortcuts & services.');
+  console.log('Configured AndroidManifest.xml with Theme.MSAi, permissions, queries, intents, shortcuts & services.');
 }
 
 // 7. Safely copy MS-@i launcher PNGs ONLY to raster density mipmap folders

@@ -233,17 +233,21 @@ jobs:
             exit 1
           fi
 
-          # Verify signature & verify ZERO PWA files inside APK assets
+          # Verify signature, verify web entry exists & verify ZERO PWA files inside APK assets
           if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
             "$APKSIGNER" verify --print-certs "$OUT_APK"
           else
             jarsigner -verify "$OUT_APK"
           fi
+          if ! unzip -l "$OUT_APK" | grep -q "assets/public/index.html"; then
+            echo "ERROR: assets/public/index.html missing from Native Android APK!"
+            exit 1
+          fi
           if unzip -l "$OUT_APK" | grep -E "assets/public/(sw\.js|manifest\.json)$"; then
             echo "ERROR: PWA files found inside Native Android APK!"
             exit 1
           fi
-          echo "Verified signed MS-i-workspace.apk with ZERO PWA files inside."
+          echo "Verified signed MS-i-workspace.apk (assets/public/index.html present, ZERO PWA files)."
           ls -lh "$OUT_APK"
 
       - name: Upload 2. Direct Non-Zipped Native APK Artifact (MS-i-workspace.apk)

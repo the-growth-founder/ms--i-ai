@@ -83,6 +83,9 @@ class MSNativeBridge(
 
     private val activeHttpCalls = ConcurrentHashMap<String, Call>()
 
+    @Volatile
+    private var destroyed = false
+
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private val ttsInitLatch = CountDownLatch(1)
@@ -93,58 +96,69 @@ class MSNativeBridge(
     private var lastPartialText: String = ""
 
     init {
-        ensureNotificationChannel()
+        try {
+            ensureNotificationChannel()
+        } catch (_: Throwable) {
+        }
         initTts()
     }
 
     private fun initTts() {
         mainHandler.post {
-            tts = TextToSpeech(activity.applicationContext) { status ->
-                ttsReady = (status == TextToSpeech.SUCCESS)
-                if (ttsReady) {
-                    tts?.setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
-                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) {}
+            try {
+                tts = TextToSpeech(activity.applicationContext) { status ->
+                    ttsReady = (status == TextToSpeech.SUCCESS)
+                    if (ttsReady) {
+                        try {
+                            tts?.setAudioAttributes(
+                                AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                    .build()
+                            )
+                            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                                override fun onStart(utteranceId: String?) {}
 
-                        override fun onDone(utteranceId: String?) {
-                            if (utteranceId == null) return
-                            val cbId = pendingUtterances.remove(utteranceId)
-                            if (cbId != null) {
-                                resolveJs(cbId, JSONObject().put("ok", true).toString())
-                            }
-                        }
+                                override fun onDone(utteranceId: String?) {
+                                    if (utteranceId == null) return
+                                    val cbId = pendingUtterances.remove(utteranceId)
+                                    if (cbId != null) {
+                                        resolveJs(cbId, JSONObject().put("ok", true).toString())
+                                    }
+                                }
 
-                        @Deprecated("Deprecated in Android API")
-                        override fun onError(utteranceId: String?) {
-                            if (utteranceId == null) return
-                            val cbId = pendingUtterances.remove(utteranceId)
-                            if (cbId != null) {
-                                rejectJs(cbId, "Text-to-speech playback failed")
-                            }
-                        }
+                                @Deprecated("Deprecated in Android API")
+                                override fun onError(utteranceId: String?) {
+                                    if (utteranceId == null) return
+                                    val cbId = pendingUtterances.remove(utteranceId)
+                                    if (cbId != null) {
+                                        rejectJs(cbId, "Text-to-speech playback failed")
+                                    }
+                                }
 
-                        override fun onError(utteranceId: String?, errorCode: Int) {
-                            if (utteranceId == null) return
-                            val cbId = pendingUtterances.remove(utteranceId)
-                            if (cbId != null) {
-                                rejectJs(cbId, "Text-to-speech error ($errorCode)")
-                            }
-                        }
+                                override fun onError(utteranceId: String?, errorCode: Int) {
+                                    if (utteranceId == null) return
+                                    val cbId = pendingUtterances.remove(utteranceId)
+                                    if (cbId != null) {
+                                        rejectJs(cbId, "Text-to-speech error ($errorCode)")
+                                    }
+                                }
 
-                        override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                            if (utteranceId == null) return
-                            val cbId = pendingUtterances.remove(utteranceId)
-                            if (cbId != null) {
-                                resolveJs(cbId, JSONObject().put("stopped", true).toString())
-                            }
+                                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                                    if (utteranceId == null) return
+                                    val cbId = pendingUtterances.remove(utteranceId)
+                                    if (cbId != null) {
+                                        resolveJs(cbId, JSONObject().put("stopped", true).toString())
+                                    }
+                                }
+                            })
+                        } catch (_: Throwable) {
                         }
-                    })
+                    }
+                    ttsInitLatch.countDown()
                 }
+            } catch (_: Throwable) {
+                ttsReady = false
                 ttsInitLatch.countDown()
             }
         }
@@ -203,6 +217,7 @@ class MSNativeBridge(
     }
 
     fun destroy() {
+        destroyed = true
         activeHttpCalls.values.forEach {
             try {
                 it.cancel()
@@ -907,8 +922,14 @@ class MSNativeBridge(
     // ==================== JS Bridge Helpers (Main Thread, Safe Escaping) ====================
 
     private fun evalJs(script: String) {
+        if (destroyed) return
         webView.post {
-            webView.evaluateJavascript(script, null)
+            if (!destroyed) {
+                try {
+                    webView.evaluateJavascript(script, null)
+                } catch (_: Throwable) {
+                }
+            }
         }
     }
 
