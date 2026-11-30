@@ -1,0 +1,10 @@
+{
+  "name": "MS-@i",
+  "description": "Fast, focused AI chat with smart search, multimodal analysis, high thinking, and live voice.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

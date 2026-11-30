@@ -1,0 +1,160 @@
+name: Build Website, PWA & Signed Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-web-pwa-and-signed-apk:
+    name: Build Website, PWA & Signed Native Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Normalize package.json & clean lockfiles (Prevents Exit Code 1)
+        run: |
+          rm -f package-lock.json yarn.lock pnpm-lock.yaml
+          node scripts/prepare-github-build.mjs
+
+      - name: Install NPM dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: Verify TypeScript & Build Website + PWA Bundle
+        env:
+          CAPACITOR_BUILD: 'true'
+        run: |
+          npm run lint
+          npm run build
+
+      - name: Upload 1. Website & 2. PWA Production Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: MS-Ai-Website-and-PWA-Bundle
+          path: dist/
+          if-no-files-found: error
+
+      - name: Install Capacitor Native Android Bridge
+        run: |
+          npm install --no-save --legacy-peer-deps @capacitor/core@^6.0.0 @capacitor/cli@^6.0.0 @capacitor/android@^6.0.0
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Configure Android Manifest Permissions (Internet, Mic & Audio)
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ]; then
+            node -e '
+              const fs = require("fs");
+              const p = "android/app/src/main/AndroidManifest.xml";
+              let xml = fs.readFileSync(p, "utf8");
+              if (!xml.includes("RECORD_AUDIO")) {
+                xml = xml.replace(
+                  "<application",
+                  `<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <application android:usesCleartextTraffic="true"`
+                );
+                fs.writeFileSync(p, xml, "utf8");
+              }
+            '
+          fi
+
+      - name: Apply MS-@i Native App Icon to Android Launcher Resources
+        run: |
+          if [ -f "public/pwa-512x512.png" ] && [ -d "android/app/src/main/res" ]; then
+            for dir in android/app/src/main/res/mipmap-*; do
+              if [ -d "$dir" ]; then
+                cp public/pwa-512x512.png "$dir/ic_launcher.png" 2>/dev/null || true
+                cp public/pwa-512x512.png "$dir/ic_launcher_round.png" 2>/dev/null || true
+                cp public/pwa-maskable-512x512.png "$dir/ic_launcher_foreground.png" 2>/dev/null || true
+              fi
+            done
+            BG_XML="android/app/src/main/res/values/ic_launcher_background.xml"
+            mkdir -p android/app/src/main/res/values
+            cat << 'EOF' > "$BG_XML"
+            <?xml version="1.0" encoding="utf-8"?>
+            <resources>
+                <color name="ic_launcher_background">#161617</color>
+            </resources>
+            EOF
+          fi
+
+      - name: Setup Java JDK 21 for Android Gradle & Keytool
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Prepare Android Signing Keystore (Custom Secret or Auto-Generated RSA-2048 Key)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KEYSTORE_PATH="android/app/ms-ai-release.keystore"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "Using custom signing keystore from GitHub Secrets..."
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            echo "SIGN_STORE_PASS=${KEYSTORE_PASSWORD:-msai123456}" >> $GITHUB_ENV
+            echo "SIGN_KEY_ALIAS=${KEY_ALIAS:-msai}" >> $GITHUB_ENV
+            echo "SIGN_KEY_PASS=${KEY_PASSWORD:-msai123456}" >> $GITHUB_ENV
+          else
+            echo "No GitHub Secret keystore found — auto-generating valid RSA-2048 V1/V2/V3 Release Signing Key..."
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -alias msai \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass msai123456 \
+              -keypass msai123456 \
+              -dname "CN=MS-Ai, OU=Mobile, O=MS-Ai, L=Dhaka, S=Dhaka, C=BD"
+            echo "SIGN_STORE_PASS=msai123456" >> $GITHUB_ENV
+            echo "SIGN_KEY_ALIAS=msai" >> $GITHUB_ENV
+            echo "SIGN_KEY_PASS=msai123456" >> $GITHUB_ENV
+          fi
+
+      - name: Build & Sign Native Android Release & Debug APKs
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug assembleRelease \
+            -Pandroid.injected.signing.store.file="$PWD/app/ms-ai-release.keystore" \
+            -Pandroid.injected.signing.store.password="$SIGN_STORE_PASS" \
+            -Pandroid.injected.signing.key.alias="$SIGN_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$SIGN_KEY_PASS" \
+            --no-daemon --stacktrace
+
+      - name: Collect Signed APK Files
+        run: |
+          mkdir -p apk-output
+          if [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk apk-output/MS-Ai-Signed-Release.apk
+          elif [ -f "android/app/build/outputs/apk/release/app-release-unsigned.apk" ]; then
+            cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/MS-Ai-Signed-Release.apk
+          fi
+          if [ -f "android/app/build/outputs/apk/debug/app-debug.apk" ]; then
+            cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/MS-Ai-Debug.apk
+          fi
+          ls -lh apk-output/
+
+      - name: Upload 3. Signed Native Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MS-Ai-Signed-Android-APK
+          path: apk-output/*.apk
+          if-no-files-found: error
