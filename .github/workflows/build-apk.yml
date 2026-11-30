@@ -6,6 +6,14 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      major_version:
+        description: 'App major version (e.g. 1 -> produces 1.2, 1.3, ...)'
+        required: false
+        default: '1'
+
+permissions:
+  contents: write
 
 jobs:
   build-web-pwa-and-signed-apk:
@@ -14,16 +22,35 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Setup Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Normalize package.json & clean lockfiles (Prevents Exit Code 1)
+      - name: Compute App Version (1.X format & auto-incrementing versionCode)
+        id: ver
         run: |
-          rm -f package-lock.json yarn.lock pnpm-lock.yaml
+          MAJOR="${{ inputs.major_version || '1' }}"
+          # Keep strictly numeric major version
+          if ! [[ "$MAJOR" =~ ^[0-9]+$ ]]; then
+            MAJOR="1"
+          fi
+          MINOR="${GITHUB_RUN_NUMBER}"
+          VERSION_NAME="${MAJOR}.${MINOR}"
+          VERSION_CODE=$((MAJOR * 10000 + GITHUB_RUN_NUMBER))
+          TAG_NAME="v${VERSION_NAME}"
+          APK_NAME="MS-i-workspace.apk"
+          echo "APP_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "APP_TAG_NAME=${TAG_NAME}" >> "$GITHUB_ENV"
+          echo "APK_NAME=${APK_NAME}" >> "$GITHUB_ENV"
+          echo "Building MS-@i version ${VERSION_NAME} (versionCode ${VERSION_CODE})"
+
+      - name: Setup Node.js 22 (Node 24 Action Runtime)
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Normalize package.json & clean lockfiles
+        run: |
+          rm -f package-lock.json yarn.lock pnpm-lock.yaml bun.lock
           node scripts/prepare-github-build.mjs
 
       - name: Install NPM dependencies
@@ -36,38 +63,70 @@ jobs:
           npm run lint
           npm run build
 
-      - name: Upload 1. Website & 2. PWA Production Bundle
-        uses: actions/upload-artifact@v4
+      - name: Upload Website & PWA Production Bundle
+        uses: actions/upload-artifact@v7
         with:
           name: MS-Ai-Website-and-PWA-Bundle
           path: dist/
           if-no-files-found: error
 
-      - name: Install Capacitor Native Android Bridge
+      - name: Install Capacitor 7 Native Android Bridge (Java 21 Compatible)
         run: |
-          npm install --no-save --legacy-peer-deps @capacitor/core@^6.0.0 @capacitor/cli@^6.0.0 @capacitor/android@^6.0.0
+          npm install --no-save --legacy-peer-deps @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
           if [ ! -d "android" ]; then
             npx cap add android
           fi
           npx cap sync android
 
-      - name: Configure Android Manifest Permissions (Internet, Mic & Audio)
+      - name: Configure Android Manifest Permissions & App Version
         run: |
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if [ -f "$MANIFEST" ]; then
-            node -e '
-              const fs = require("fs");
-              const p = "android/app/src/main/AndroidManifest.xml";
-              let xml = fs.readFileSync(p, "utf8");
-              if (!xml.includes("RECORD_AUDIO")) {
-                xml = xml.replace(
-                  "<application",
-                  `<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <application android:usesCleartextTraffic="true"`
-                );
-                fs.writeFileSync(p, xml, "utf8");
+          node -e '
+            const fs = require("fs");
+
+            // 1. Update AndroidManifest.xml permissions (Internet, Mic, Camera, Notifications)
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            if (fs.existsSync(manifestPath)) {
+              let xml = fs.readFileSync(manifestPath, "utf8");
+              const perms = [
+                "android.permission.INTERNET",
+                "android.permission.ACCESS_NETWORK_STATE",
+                "android.permission.RECORD_AUDIO",
+                "android.permission.MODIFY_AUDIO_SETTINGS",
+                "android.permission.CAMERA",
+                "android.permission.POST_NOTIFICATIONS",
+              ];
+              const missing = perms
+                .filter((p) => !xml.includes(p))
+                .map((p) => `    <uses-permission android:name="${p}" />`)
+                .join("\n");
+              if (missing) {
+                xml = xml.replace("<application", `${missing}\n    <application`);
               }
-            '
-          fi
+              if (!xml.includes("usesCleartextTraffic")) {
+                xml = xml.replace("<application", `<application android:usesCleartextTraffic="true"`);
+              }
+              fs.writeFileSync(manifestPath, xml, "utf8");
+            }
+
+            // 2. Patch android/app/build.gradle with versionCode, versionName & release signingConfig
+            const gradlePath = "android/app/build.gradle";
+            if (fs.existsSync(gradlePath)) {
+              let gradle = fs.readFileSync(gradlePath, "utf8");
+              const vCode = process.env.APP_VERSION_CODE;
+              const vName = process.env.APP_VERSION_NAME;
+              gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${vCode}`);
+              gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${vName}"`);
+
+              if (!gradle.includes("signingConfigs")) {
+                gradle = gradle.replace(
+                  /buildTypes\s*\{\s*release\s*\{/,
+                  `signingConfigs {\n        release {\n            storeFile file("ms-ai-release.keystore")\n            storePassword System.getenv("SIGN_STORE_PASS") ?: "msai123456"\n            keyAlias System.getenv("SIGN_KEY_ALIAS") ?: "msai"\n            keyPassword System.getenv("SIGN_KEY_PASS") ?: "msai123456"\n        }\n    }\n    buildTypes {\n        release {\n            signingConfig signingConfigs.release`
+                );
+              }
+              fs.writeFileSync(gradlePath, gradle, "utf8");
+              console.log(`Configured Android build.gradle -> versionName=${vName}, versionCode=${vCode}`);
+            }
+          '
 
       - name: Apply MS-@i Native App Icon to Android Launcher Resources
         run: |
@@ -76,46 +135,73 @@ jobs:
               if [ -d "$dir" ]; then
                 cp public/pwa-512x512.png "$dir/ic_launcher.png" 2>/dev/null || true
                 cp public/pwa-512x512.png "$dir/ic_launcher_round.png" 2>/dev/null || true
-                cp public/pwa-maskable-512x512.png "$dir/ic_launcher_foreground.png" 2>/dev/null || true
+                if [ -f "public/pwa-maskable-512x512.png" ]; then
+                  cp public/pwa-maskable-512x512.png "$dir/ic_launcher_foreground.png" 2>/dev/null || true
+                fi
               fi
             done
-            BG_XML="android/app/src/main/res/values/ic_launcher_background.xml"
             mkdir -p android/app/src/main/res/values
-            cat << 'EOF' > "$BG_XML"
-            <?xml version="1.0" encoding="utf-8"?>
-            <resources>
-                <color name="ic_launcher_background">#161617</color>
-            </resources>
-            EOF
+            cat << 'EOF' > android/app/src/main/res/values/ic_launcher_background.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#161617</color>
+          </resources>
+          EOF
           fi
 
-      - name: Setup Java JDK 21 for Android Gradle & Keytool
-        uses: actions/setup-java@v4
+      - name: Setup Java JDK 21 (Node 24 Action Runtime)
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure Pre-installed Android SDK & Accept Licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" >/dev/null 2>&1 || true
+          fi
+          echo "Using Android SDK at ${SDK_ROOT}"
 
-      - name: Prepare Android Signing Keystore (Custom Secret or Auto-Generated RSA-2048 Key)
+      - name: Restore Persistent Signing Keystore Cache (Ensures In-Place Updates)
+        uses: actions/cache@v5
+        with:
+          path: ~/.msai-keystore
+          key: ms-ai-release-keystore-v1-${{ github.run_id }}
+          restore-keys: |
+            ms-ai-release-keystore-v1-
+
+      - name: Prepare Consistent Android Signing Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          KEYSTORE_PATH="android/app/ms-ai-release.keystore"
+          mkdir -p ~/.msai-keystore
+          CACHE_KS="$HOME/.msai-keystore/ms-ai-release.keystore"
+          APP_KS="android/app/ms-ai-release.keystore"
+
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "Using custom signing keystore from GitHub Secrets..."
-            echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
-            echo "SIGN_STORE_PASS=${KEYSTORE_PASSWORD:-msai123456}" >> $GITHUB_ENV
-            echo "SIGN_KEY_ALIAS=${KEY_ALIAS:-msai}" >> $GITHUB_ENV
-            echo "SIGN_KEY_PASS=${KEY_PASSWORD:-msai123456}" >> $GITHUB_ENV
+            echo "Using permanent signing keystore from GitHub Secrets."
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$APP_KS"
+            echo "SIGN_STORE_PASS=${KEYSTORE_PASSWORD:-msai123456}" >> "$GITHUB_ENV"
+            echo "SIGN_KEY_ALIAS=${KEY_ALIAS:-msai}" >> "$GITHUB_ENV"
+            echo "SIGN_KEY_PASS=${KEY_PASSWORD:-msai123456}" >> "$GITHUB_ENV"
+          elif [ -f "$CACHE_KS" ]; then
+            echo "Reusing cached persistent signing keystore for seamless in-place updates."
+            cp "$CACHE_KS" "$APP_KS"
+            echo "SIGN_STORE_PASS=msai123456" >> "$GITHUB_ENV"
+            echo "SIGN_KEY_ALIAS=msai" >> "$GITHUB_ENV"
+            echo "SIGN_KEY_PASS=msai123456" >> "$GITHUB_ENV"
           else
-            echo "No GitHub Secret keystore found — auto-generating valid RSA-2048 V1/V2/V3 Release Signing Key..."
+            echo "Generating new RSA-2048 V1/V2/V3 Release Signing Keystore and saving to persistent cache..."
             keytool -genkeypair -v \
-              -keystore "$KEYSTORE_PATH" \
+              -keystore "$CACHE_KS" \
               -alias msai \
               -keyalg RSA \
               -keysize 2048 \
@@ -123,38 +209,85 @@ jobs:
               -storepass msai123456 \
               -keypass msai123456 \
               -dname "CN=MS-Ai, OU=Mobile, O=MS-Ai, L=Dhaka, S=Dhaka, C=BD"
-            echo "SIGN_STORE_PASS=msai123456" >> $GITHUB_ENV
-            echo "SIGN_KEY_ALIAS=msai" >> $GITHUB_ENV
-            echo "SIGN_KEY_PASS=msai123456" >> $GITHUB_ENV
+            cp "$CACHE_KS" "$APP_KS"
+            echo "SIGN_STORE_PASS=msai123456" >> "$GITHUB_ENV"
+            echo "SIGN_KEY_ALIAS=msai" >> "$GITHUB_ENV"
+            echo "SIGN_KEY_PASS=msai123456" >> "$GITHUB_ENV"
           fi
 
-      - name: Build & Sign Native Android Release & Debug APKs
+      - name: Build & Sign Native Android Release APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug assembleRelease \
-            -Pandroid.injected.signing.store.file="$PWD/app/ms-ai-release.keystore" \
-            -Pandroid.injected.signing.store.password="$SIGN_STORE_PASS" \
-            -Pandroid.injected.signing.key.alias="$SIGN_KEY_ALIAS" \
-            -Pandroid.injected.signing.key.password="$SIGN_KEY_PASS" \
-            --no-daemon --stacktrace
+          ./gradlew assembleRelease --no-daemon --stacktrace
 
-      - name: Collect Signed APK Files
+      - name: Collect & Verify Signed APK (MS-i-workspace.apk)
         run: |
           mkdir -p apk-output
-          if [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
-            cp android/app/build/outputs/apk/release/app-release.apk apk-output/MS-Ai-Signed-Release.apk
-          elif [ -f "android/app/build/outputs/apk/release/app-release-unsigned.apk" ]; then
-            cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/MS-Ai-Signed-Release.apk
+          RELEASE_APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$RELEASE_APK" ]; then
+            echo "Error: Signed release APK not found at $RELEASE_APK"
+            ls -la android/app/build/outputs/apk/release/ || true
+            exit 1
           fi
-          if [ -f "android/app/build/outputs/apk/debug/app-debug.apk" ]; then
-            cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/MS-Ai-Debug.apk
+          cp "$RELEASE_APK" "apk-output/${APK_NAME}"
+          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "apk-output/${APK_NAME}"
+          else
+            jarsigner -verify "apk-output/${APK_NAME}"
           fi
-          ls -lh apk-output/
+          ls -lh "apk-output/${APK_NAME}"
 
-      - name: Upload 3. Signed Native Android APK Artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload Direct Non-Zipped APK Artifact (MS-i-workspace.apk)
+        uses: actions/upload-artifact@v7
         with:
-          name: MS-Ai-Signed-Android-APK
-          path: apk-output/*.apk
+          name: MS-i-workspace-v${{ env.APP_VERSION_NAME }}
+          path: apk-output/${{ env.APK_NAME }}
+          archive: false
           if-no-files-found: error
+
+      - name: Publish Direct APK Download & In-Place Update Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          THIS_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${APP_TAG_NAME}/${APK_NAME}"
+          LATEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${APK_NAME}"
+
+          cat << EOF > release-notes.md
+          ### MS-@i — ভার্সন ${APP_VERSION_NAME} (Build #${GITHUB_RUN_NUMBER})
+
+          | অপশন | ডাউনলোড লিংক | ধরন |
+          | :--- | :--- | :--- |
+          | **১. সরাসরি অ্যাপ ডাউনলোড / আপডেট (এই বিল্ড — v${APP_VERSION_NAME})** | [📲 সরাসরি অ্যাপ ডাউনলোড করুন (${APK_NAME})](${THIS_URL}) | জিপ (ZIP) ছাড়াই সরাসরি ডাউনলোড ও ইন-প্লেস আপডেট |
+          | **২. সরাসরি অ্যাপ ডাউনলোড / আপডেট (সর্বশেষ সংস্করণ)** | [⚡ সর্বশেষ APK সরাসরি ডাউনলোড করুন](${LATEST_URL}) | সবসময় সর্বশেষ সফল বিল্ডের সরাসরি লিংক |
+
+          > **একবার ইনস্টল করলেই হবে — অ্যাপ ডিলিট না করেই নতুন ভার্সন সরাসরি আপডেট হবে।**
+          EOF
+
+          if gh release view "${APP_TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${APP_TAG_NAME}" "apk-output/${APK_NAME}" --clobber
+            gh release edit "${APP_TAG_NAME}" --title "MS-@i v${APP_VERSION_NAME}" --notes-file release-notes.md --latest
+          else
+            gh release create "${APP_TAG_NAME}" "apk-output/${APK_NAME}" \
+              --title "MS-@i v${APP_VERSION_NAME}" \
+              --notes-file release-notes.md \
+              --latest
+          fi
+
+      - name: Write Direct Download & Update Summary
+        run: |
+          THIS_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${APP_TAG_NAME}/${APK_NAME}"
+          LATEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${APK_NAME}"
+
+          cat << EOF >> "$GITHUB_STEP_SUMMARY"
+          ## 📲 MS-@i — ভার্সন ${APP_VERSION_NAME} (Build #${GITHUB_RUN_NUMBER})
+
+          | অপশন | ডাউনলোড লিংক | ধরন |
+          | :--- | :--- | :--- |
+          | **১. সরাসরি অ্যাপ ডাউনলোড / আপডেট (এই বিল্ড — v${APP_VERSION_NAME})** | [📲 সরাসরি অ্যাপ ডাউনলোড করুন (${APK_NAME})](${THIS_URL}) | জিপ (ZIP) ছাড়াই সরাসরি ডাউনলোড ও ইন-প্লেস আপডেট |
+          | **২. সরাসরি অ্যাপ ডাউনলোড / আপডেট (সর্বশেষ সংস্করণ)** | [⚡ সর্বশেষ APK সরাসরি ডাউনলোড করুন](${LATEST_URL}) | সবসময় সর্বশেষ সফল বিল্ডের সরাসরি লিংক |
+
+          **একবার ইনস্টল করলেই হবে — অ্যাপ ডিলিট না করেই সরাসরি নতুন ভার্সন আপডেট হবে।**
+          EOF
