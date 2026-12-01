@@ -208,6 +208,7 @@ if (fs.existsSync(manifestPath)) {
     'android.permission.SCHEDULE_EXACT_ALARM',
     'android.permission.USE_EXACT_ALARM',
     'android.permission.WAKE_LOCK',
+    'android.permission.RECEIVE_BOOT_COMPLETED',
   ];
   const missingPerms = perms
     .filter((p) => !xml.includes(p))
@@ -237,10 +238,13 @@ if (fs.existsSync(manifestPath)) {
     xml = xml.replace('</activity>', activityExtras);
   }
 
-  // Register KeepAliveService, ReminderReceiver & DailyBriefReceiver
+  // Register KeepAliveService, ReminderReceiver, DailyBriefReceiver & BootReceiver
   if (!xml.includes('KeepAliveService')) {
-    const components = `        <service\n            android:name=".KeepAliveService"\n            android:exported="false"\n            android:foregroundServiceType="dataSync" />\n        <receiver\n            android:name=".ReminderReceiver"\n            android:exported="false" />\n        <receiver\n            android:name=".DailyBriefReceiver"\n            android:exported="false" />\n    </application>`;
+    const components = `        <service\n            android:name=".KeepAliveService"\n            android:exported="false"\n            android:foregroundServiceType="dataSync" />\n        <receiver\n            android:name=".ReminderReceiver"\n            android:exported="false" />\n        <receiver\n            android:name=".DailyBriefReceiver"\n            android:exported="false" />\n        <receiver\n            android:name=".BootReceiver"\n            android:exported="true">\n            <intent-filter>\n                <action android:name="android.intent.action.BOOT_COMPLETED" />\n                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />\n                <action android:name="android.intent.action.QUICKBOOT_POWERON" />\n            </intent-filter>\n        </receiver>\n    </application>`;
     xml = xml.replace('</application>', components);
+  } else if (!xml.includes('BootReceiver')) {
+    const bootComp = `        <receiver\n            android:name=".BootReceiver"\n            android:exported="true">\n            <intent-filter>\n                <action android:name="android.intent.action.BOOT_COMPLETED" />\n                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />\n                <action android:name="android.intent.action.QUICKBOOT_POWERON" />\n            </intent-filter>\n        </receiver>\n    </application>`;
+    xml = xml.replace('</application>', bootComp);
   }
 
   fs.writeFileSync(manifestPath, xml, 'utf8');

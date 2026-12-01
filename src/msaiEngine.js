@@ -1,4 +1,4 @@
-// Auto-generated from MS-ai v5 with native Android bridge, FIX C voice/API hardening, filesDir persistence, and isolated PWA install hook
+// Auto-generated from MS-ai v6 with native Android bridge, FIX C voice/API hardening, filesDir persistence, audit security/logic fixes, and isolated PWA install hook
 export function initMsAiApp() {
   if (window.__msaiInit) return;
   window.__msaiInit = true;
@@ -14,7 +14,6 @@ async function triggerPwaInstall(){
   else if(isIosSafari()){await dialog({title:"Install MS-@i",text:"Tap the Share button in Safari, then choose Add to Home Screen.",ok:"OK"})}
   else{await dialog({title:"Install MS-@i",text:"Open your browser menu and choose Install app or Add to Home Screen.",ok:"OK"})}
 }
-
 
 /* ============ icons & helpers ============ */
 const LOGO='<svg viewBox="4 5 91 48" aria-label="MS-@i"><path d="M9 48.5V22.3a12.25 12.25 0 0 1 24.5 0V38.5M33.5 22.3a12.5 12.5 0 0 1 25 0V38a10.5 10.5 0 0 0 21 0C79.5 30 70.5 28.5 70.5 21.5C70.5 14.5 75.5 10 80.5 10" fill="none" stroke="currentColor" stroke-width="4.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="89.5" cy="11.2" r="4" fill="#ff5a1f"/></svg>';
@@ -81,9 +80,9 @@ function renderDrawer(){
  <button class="dl new" data-a="new">${ic('plus','style="width:20px;height:20px"')} New Chat</button><div class="sep"></div>
  <button class="dl" data-a="history">Chat History</button><button class="dl" data-a="saved">Saved Items</button><div class="sep"></div>
  <button class="dl" data-a="library">Library</button><button class="dl" data-a="brief">Daily Brief</button><div class="sep"></div>
- <button class="dl ${stack.at(-1)==='settings'?'cur':''}" data-a="settings">Settings</button>${canInstallPwa()?`<button class="dl" data-a="install">Install App</button>`:``}
+ <button class="dl ${stack.at(-1)==='settings'?'cur':''}" data-a="settings">Settings</button>
  ${rec.length?`<div class="dr-recent">Recent</div>${rec.map(c=>`<button class="dr-chat" data-c="${c.id}">${c.pinned?'• ':''}${esc(c.title)}</button>`).join('')}`:''}`;
- $('#drawer').querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>{closeDrawer();const a=b.dataset.a;if(a==='new')newChat();else if(a==='install')triggerPwaInstall();else openPage(a,true)});
+ $('#drawer').querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>{closeDrawer();const a=b.dataset.a;if(a==='new')newChat();else openPage(a,true)});
  $('#drawer').querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>{closeDrawer();openChat(b.dataset.c)});
 }
 /* sheet */
@@ -131,6 +130,7 @@ const HOSTS=[[/anthropic\.com/,'model','anthropic'],[/generativelanguage/,'model
 function detectApi(key,base){key=(key||'').trim();base=trimBase((base||'').trim());
  if(base){if(!/^https?:\/\//i.test(base))base='https://'+base;const host=dom(base)||base;
   if(base.includes('{q}'))return {type:'search',format:'custom',base,name:host};
+  if(base.includes('{url}'))return {type:'crawl',format:'custom',base,name:host};
   for(const [re,type,format] of HOSTS)if(re.test(base))return {type,format,base,name:host};
   return {type:'model',format:'openai',base,name:host,probeV1:true}}
  for(const [re,c] of KNOWN)if(re.test(key))return {...c};
@@ -146,7 +146,7 @@ function autoAssign(){const acc=m=>S.providers.find(p=>p.id===m.pid)?.access?.[m
  for(const t of ['ultra','fast','mini'])if(S.tiers[t])S.tiers[t]={pid:S.tiers[t].pid,model:S.tiers[t].model};save()}
 
 /* fetch with timeout + parent abort */
-async function xf(url,opt={},ms=30000,parent){const c=new AbortController();const t=setTimeout(()=>c.abort('timeout'),ms);const on=()=>c.abort('stopped');parent&&parent.addEventListener('abort',on);try{return await (nbHas('http')?nbFetch(url,opt,c.signal):fetch(url,{...opt,signal:c.signal}))}catch(e){if(parent?.aborted)throw new DOMException('Stopped','AbortError');if(c.signal.aborted)throw new Error('Timed out');throw new Error('Network/CORS blocked — this API may not allow calls from a browser')}finally{clearTimeout(t);parent&&parent.removeEventListener('abort',on)}}
+async function xf(url,opt={},ms=30000,parent){const c=new AbortController();const t=setTimeout(()=>c.abort('timeout'),ms);const on=()=>c.abort('stopped');parent&&parent.addEventListener('abort',on);try{return await (nbHas('http')?nbFetch(url,opt,c.signal):fetch(url,{...opt,signal:c.signal}))}catch(e){if(parent?.aborted)throw new DOMException('Stopped','AbortError');if(c.signal.aborted)throw new Error('Timed out');if(nbHas('http')&&e&&e.message&&!/Failed to fetch/i.test(e.message))throw new Error('Network error: '+e.message);throw new Error('Network/CORS blocked — this API may not allow calls from a browser')}finally{clearTimeout(t);parent&&parent.removeEventListener('abort',on)}}
 async function okj(res){if(!res.ok){let t='';try{t=await res.text()}catch{}let m=t;try{const j=JSON.parse(t);m=j.error?.message||j.message||j.detail||j.error||t}catch{}throw new Error(`${res.status} ${typeof m==='string'?m.slice(0,180):JSON.stringify(m).slice(0,180)}`)}return res.json()}
 const trimBase=b=>(b||'').replace(/\/+$/,'');
 
@@ -668,7 +668,7 @@ async function unlockKeys(){if(!S.lock)return true;if(!S.providers.some(p=>p.key
  for(let t=0;t<5;t++){const pin=await dialog({title:'Enter your PIN',text:t?'Wrong PIN — try again.':'Your API keys are locked.',input:'',type:'password',ok:'Unlock',cancel:'Forgot PIN'});
   if(pin===null){if(await dialog({title:'Forgot your PIN?',text:'Your saved API keys will be removed. Chats and settings stay. You can add the keys again.',ok:'Remove keys',danger:true})){S.lock=null;pinKey=null;S.providers.forEach(p=>{delete p.keyEnc;p.key=''});await flushSave();return false}continue}
   try{const k=await deriveKey(pin,S.lock.salt);if(await decStr(k,S.lock.check)!=='ms-ai')throw 0;pinKey=k;for(const p of S.providers)if(p.keyEnc){p.key=await decStr(k,p.keyEnc);encCache.set(p.key,{k,e:p.keyEnc})}updateModelBtn();return true}catch{}}
- return false}
+ toast('Keys are still locked — enter your PIN to use them');return false}
 
 /* ============ Deep Research size ============ */
 const drEstimate=(job,mode)=>{const d=mode==='quick'?Math.min(3,job.plan.dims.length):job.plan.dims.length;const qs=job.plan.dims.slice(0,d).reduce((a,x)=>a+x.queries.length,0);return mode==='quick'?{ai:2*d+2,search:qs,min:2}:{ai:2*d+4,search:qs+4,min:5}};
@@ -713,8 +713,27 @@ let voicesP=null;
 function voicesReady(){if(voicesP)return voicesP;voicesP=new Promise(res=>{if(!('speechSynthesis' in window))return res([]);const v=speechSynthesis.getVoices();if(v.length)return res(v);const t=setTimeout(()=>res(speechSynthesis.getVoices()),1500);speechSynthesis.addEventListener?.('voiceschanged',()=>{clearTimeout(t);res(speechSynthesis.getVoices())},{once:true})});return voicesP}
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 let sayQ=[],sayBusy=false,sayDone=null,warnedBn=false;
-async function ttsCloud(text){const o=S.providers.find(p=>p.enabled&&p.type==='model'&&p.format==='openai'&&/api\.openai\.com/i.test(p.base)&&p.key);if(!o)return false;try{const r=await fetch(o.base.replace(/\/+$/,'')+'/audio/speech',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+o.key},body:JSON.stringify({model:'tts-1',voice:'alloy',input:text.slice(0,4000)})});if(!r.ok)return false;const b=await r.blob();const u=URL.createObjectURL(b);await new Promise(res=>{const a=new Audio(u);a.onended=a.onerror=()=>{URL.revokeObjectURL(u);res()};a.play().catch(()=>{URL.revokeObjectURL(u);res()})});return true}catch{return false}}
-function sayUtter(text){if(nbHas('speak'))return nbCall('speak',{text,lang:/[ঀ-৿]/.test(text)?'bn-BD':'en-US'}).catch(e=>{log('Read aloud: '+e.message,'e');toast(e.message||'Could not play voice');if(voiceOn)vState('Couldn\x27t play voice')});return new Promise(async res=>{const vs=await voicesReady();const bn=/[ঀ-৿]/.test(text);const v=vs.find(x=>(bn?/^bn/i:/^en/i).test(x.lang));if(bn&&!v){if(await ttsCloud(text)){res();return}if(vs.length&&!warnedBn){warnedBn=true;toast('No Bangla voice on this phone — install it in Google Text-to-speech')}}if(!('speechSynthesis' in window)){toast('Read aloud is not supported here');res();return}const u=new SpeechSynthesisUtterance(text);u.lang=v?.lang||(bn?'bn-BD':'en-US');if(v)u.voice=v;u.rate=1.03;let fin=false,started=false;const end=()=>{if(fin)return;fin=true;clearTimeout(dog);res()};u.onstart=()=>{started=true};u.onend=end;u.onerror=e=>{if(e.error!=='interrupted'&&e.error!=='canceled'){log('Read aloud: '+e.error,'e');if(!started)toast('Could not play voice')}end()};const dog=setTimeout(()=>{if(!started&&!speechSynthesis.speaking){log('Read aloud did not start','e');if(voiceOn)vState('Couldn\x27t play voice');end()}},3000+text.length*90);speechSynthesis.speak(u)})}
+function sayUtter(text){
+ if(nbHas('speak'))return nbCall('speak',{text,lang:/[ঀ-৿]/.test(text)?'bn-BD':'en-US'}).catch(e=>{log('Read aloud: '+e.message,'e');if(!warnedBn&&/Bangla|voice|not ready/i.test(e.message||'')){warnedBn=true;toast(e.message)}});
+ return new Promise(async res=>{
+  const bn=/[ঀ-৿]/.test(text);
+  const vs=await voicesReady();
+  const v=vs.find(x=>(bn?/^bn/i:/^en/i).test(x.lang));
+  if(bn&&!v){
+   const vp=provs('voice').find(p=>p.format==='openai-tts')||provs('model').find(p=>p.format==='openai'&&/api.openai.com/i.test(p.base||''));
+   if(vp){try{await ttsCloud(vp,text);res();return}catch(e){log('Cloud voice fallback: '+e.message,'e')}}
+   if(vs.length&&!warnedBn){warnedBn=true;toast('No Bangla voice on this phone — install it in Google Text-to-speech')}
+  }
+  const u=new SpeechSynthesisUtterance(text);u.lang=v?.lang||(bn?'bn-BD':'en-US');if(v)u.voice=v;u.rate=1.03;
+  let fin=false,started=false;
+  const end=()=>{if(fin)return;fin=true;clearTimeout(dog);res()};
+  u.onstart=()=>{started=true};
+  u.onend=end;
+  u.onerror=e=>{if(e.error!=='interrupted'&&e.error!=='canceled'){log('Read aloud: '+e.error,'e');if(!warnedBn&&voiceOn){warnedBn=true;toast("Couldn't play voice")}}end()};
+  const dog=setTimeout(()=>{if(!started&&!speechSynthesis.speaking){log('Read aloud did not start','e');if(!warnedBn){warnedBn=true;toast("Couldn't play voice")}end()}},3000+text.length*90);
+  try{if(speechSynthesis.paused)speechSynthesis.resume()}catch{}
+  speechSynthesis.speak(u)
+ })}
 async function pumpSay(){if(sayBusy)return;sayBusy=true;while(sayQ.length&&speaking){await sayUtter(sayQ.shift())}sayBusy=false;if(!sayQ.length&&speaking&&sayDone){const f=sayDone;sayDone=null;speaking=false;f()}}
 function paintSpk(){const on=!!speaking;document.querySelectorAll('[data-act="speak"]').forEach(b=>{b.classList.toggle('spk-on',on);b.setAttribute('aria-pressed',String(on));b.setAttribute('aria-label',on?'Stop reading':'Read aloud')})}
 function stopSpeak(){speaking=false;sayQ=[];sayDone=null;paintSpk();if(nbHas('stopSpeak'))nbCall('stopSpeak').catch(()=>{});try{speechSynthesis.cancel()}catch{}if(audioEl){audioEl.pause();audioEl=null}}
@@ -739,24 +758,24 @@ async function voiceTurn(said){const r=voiceModel();if(!r){vState('Connect an AI
   c.msgs.push({id:uid(),role:'user',content:said,t:Date.now()},{id:uid(),role:'assistant',content:out,model:modelLabel(res.pname,res.model)+' · Live voice',t:Date.now()});c.up=Date.now();save()}
  catch(e){if(e.name==='AbortError')return;noteModelError(r.p,r.model,e);vState('Error');$('#vText').textContent=friendlyErr(e.message);stopSpeak();setTimeout(vListen,1800);return}
  finally{vCtrl=null;vTurnBusy=false}
- st.end(()=>{if(voiceOn&&!vMuted)setTimeout(vListen,280)})}
+ st.end(()=>{if(voiceOn&&!vMuted)setTimeout(()=>{if(voiceOn&&!vMuted)vListen()},280)})}
 
 /* ============ storage: never lose data on refresh ============ */
-async function flushSave(){if(!booted)return;clearTimeout(saveT);const data=await sealed();if(nbHas('saveState')){nbCall('saveState',{data}).catch(()=>{})}if(useIDB){try{await idb.set('state',data);try{localStorage.removeItem(KEY)}catch{}fileSave(data);return}catch(e){useIDB=false}}try{localStorage.setItem(KEY,data)}catch(e){if(!nbHas('saveState'))toast('Storage full — clear old chats')}fileSave(data)}
+async function flushSave(){if(!booted)return;clearTimeout(saveT);const data=await sealed();if(nbHas('saveState')){try{await nbCall('saveState',{data})}catch(e){log('Native saveState: '+e.message,'e')}}if(useIDB){try{await idb.set('state',data);try{localStorage.removeItem(KEY)}catch{}fileSave(data);return}catch(e){useIDB=false}}try{localStorage.setItem(KEY,data)}catch(e){toast('Storage full — clear old chats')}fileSave(data)}
 addEventListener('pagehide',flushSave);document.addEventListener('visibilitychange',()=>{if(document.hidden)flushSave()});
 async function storageWorks(){if(nbHas('saveState'))return true;try{if(useIDB){await idb.set('probe','1');return (await idb.get('probe'))==='1'}}catch{}try{localStorage.setItem(KEY+'.p','1');const ok=localStorage.getItem(KEY+'.p')==='1';localStorage.removeItem(KEY+'.p');return ok}catch{return false}}
 
 /* ============ save to a file on this phone ============ */
 let fileH=null,fileState='off',fileT=0;// off | on | paused | unsupported
 const fsOK=()=>'showOpenFilePicker' in window;
-async function fileInit(){if(nbHas('saveFile')){fileState='on';return}if(!fsOK()){fileState='unsupported';return}try{fileH=await idb.get('fileHandle')}catch{fileH=null}if(!fileH){fileState='off';return}
+async function fileInit(){if(nbHas('saveFile')){fileState=S.fileOff?'off':'on';return}if(!fsOK()){fileState='unsupported';return}try{fileH=await idb.get('fileHandle')}catch{fileH=null}if(!fileH){fileState='off';return}
  try{fileState=(await fileH.queryPermission({mode:'readwrite'}))==='granted'?'on':'paused'}catch{fileState='paused'}}
 let fileLast='';
 function fileSave(data){if(fileState!=='on'||!(fileH||nbHas('saveFile'))||!data||data===fileLast)return;clearTimeout(fileT);fileT=setTimeout(async()=>{try{
   if(!fileH){await nbCall('saveFile',{name:'MS-ai-data.json',mime:'application/json',overwrite:true,data:'{"app":"MS-@i","v":1,"saved":"'+new Date().toISOString()+'","state":'+data+'}'});fileLast=data;S.fileSavedAt=S.lastBackup=Date.now();return}
   const w=await fileH.createWritable();await w.write('{"app":"MS-@i","v":1,"saved":"'+new Date().toISOString()+'","state":'+data+'}');await w.close();fileLast=data;S.fileSavedAt=S.lastBackup=Date.now()}catch(e){if(fileH)fileState='paused';log('Save to file: '+e.message,'e');if(!fileH)toast('Could not save the file')}},1200)}
 async function fileResume(){if(!fileH)return false;try{if((await fileH.requestPermission({mode:'readwrite'}))==='granted'){fileState='on';await flushSave();return true}}catch(e){log('File permission: '+e.message,'e')}return false}
-async function fileConnect(mode){// mode: 'new' = start a new file with what is on this phone; 'open' = use an existing file
+async function fileConnect(mode){if(nbHas('saveFile')){S.fileOff=false;fileState='on';save();toast('Saving to Downloads/MS-@i');return}// mode: 'new' = start a new file with what is on this phone; 'open' = use an existing file
  if(!fsOK()){toast('This browser cannot save to files');return}
  try{let h;
   if(mode==='new'){try{h=await showSaveFilePicker({suggestedName:'MS-ai-data.json',types:[{description:'MS-@i data',accept:{'application/json':['.json']}}]})}catch(e){if(e.name==='AbortError')return;
@@ -769,7 +788,7 @@ async function fileConnect(mode){// mode: 'new' = start a new file with what is 
   if((await h.requestPermission({mode:'readwrite'}))!=='granted'){toast('Permission was not given');return}
   fileH=h;fileState='on';await idb.set('fileHandle',h);await flushSave();toast('Saving to '+h.name)}
  catch(e){if(e.name!=='AbortError'){log('Save to file: '+e.message,'e');toast('Could not use that file: '+e.message)}}}
-async function fileStop(){fileH=null;fileState=fsOK()?'off':'unsupported';try{await idb.set('fileHandle',null)}catch{}toast('Stopped saving to file')}
+async function fileStop(){fileH=null;S.fileOff=true;save();fileState=(fsOK()||nbHas('saveFile'))?'off':'unsupported';try{await idb.set('fileHandle',null)}catch{}toast('Stopped saving to file')}
 
 /* ============ curl commands for custom APIs ============ */
 function parseCurl(cmd){const s=cmd.replace(/\\\r?\n/g,' ');const t=[];let cur='',q=null,has=false;
@@ -779,8 +798,8 @@ function parseCurl(cmd){const s=cmd.replace(/\\\r?\n/g,' ');const t=[];let cur='
  for(let i=1;i<t.length;i++){const a=t[i];
   if(a==='-X'||a==='--request')method=t[++i];else if(a==='-H'||a==='--header'){const h=t[++i]||'';const k=h.indexOf(':');if(k>0)headers[h.slice(0,k).trim()]=h.slice(k+1).trim()}
   else if(/^(-d|--data|--data-raw|--data-binary|--data-urlencode)$/.test(a))body=(body?body+'&':'')+t[++i];else if(a==='--json'){body=t[++i];headers['Content-Type']=headers['Content-Type']||'application/json'}
-  else if(a==='-u'||a==='--user')headers.Authorization='Basic '+btoa(t[++i]);else if(a==='--url')url=t[++i];else if(a==='-G'||a==='--get')get=true;
-  else if(/^https?:\/\//i.test(a))url=a}
+  else if(a==='-u'||a==='--user')headers.Authorization='Basic '+btoa(unescape(encodeURIComponent(t[++i])));else if(a==='--url')url=t[++i];else if(a==='-G'||a==='--get')get=true;
+  else if(/^-X./.test(a))method=a.slice(2);else if(/^-H./.test(a)){const h=a.slice(2);const k=h.indexOf(':');if(k>0)headers[h.slice(0,k).trim()]=h.slice(k+1).trim()}else if(/^https?:\/\//i.test(a))url=a}
  if(!url)return null;if(get&&body){url+=(url.includes('?')?'&':'?')+body;body=null}
  return {method:(method||(body?'POST':'GET')).toUpperCase(),url,headers,body}}
 function curlReq(p,vars,signal,ms=25000){const fill=x=>String(x||'').replace(/\{(q|url|key)\}/g,(m,k)=>k==='key'?(p.key||''):k==='url'?vars.url:vars.q);
@@ -818,9 +837,12 @@ window.__nb.back=()=>{
  return false};
 // Native HTTP: no CORS limits, so every API works (curl-style requests included)
 function nbFetch(url,opt={},signal){return new Promise((res,rej)=>{const id='h'+(++nbSeq);let ctl,done=false;const stream=new ReadableStream({start(c){ctl=c}});const enc=new TextEncoder();
- nbP.set(id,{res:()=>{},rej:e=>{try{ctl.error(e)}catch{}if(!done)rej(e)},head:(st,h)=>{done=true;res(new Response(stream,{status:Math.min(599,Math.max(200,st||200)),headers:h}))},chunk:t=>{try{ctl.enqueue(enc.encode(t))}catch{}},end:()=>{try{ctl.close()}catch{}}});
- signal?.addEventListener('abort',()=>{try{NBR.call('a'+id,'abort',JSON.stringify({id}))}catch{}const p=nbP.get(id);nbP.delete(id);p?.rej(new DOMException('Stopped','AbortError'))});
- try{NBR.call(id,'http',JSON.stringify({url,method:opt.method||'GET',headers:opt.headers||{},body:typeof opt.body==='string'?opt.body:null,stream:true}))}catch(e){nbP.delete(id);rej(e)}})}
+ const onAbort=()=>{try{NBR.call('a'+id,'abort',JSON.stringify({id}))}catch{}const p=nbP.get(id);nbP.delete(id);p?.rej(new DOMException('Stopped','AbortError'))};
+ const cleanup=()=>{try{signal?.removeEventListener('abort',onAbort)}catch{}};
+ nbP.set(id,{res:()=>{cleanup()},rej:e=>{cleanup();try{ctl.error(e)}catch{}if(!done)rej(e)},head:(st,h)=>{done=true;res(new Response(stream,{status:Math.min(599,Math.max(200,st||200)),headers:h}))},chunk:t=>{try{ctl.enqueue(enc.encode(t))}catch{}},end:()=>{cleanup();try{ctl.close()}catch{}}});
+ if(signal?.aborted){onAbort();return}
+ signal?.addEventListener('abort',onAbort,{once:true});
+ try{NBR.call(id,'http',JSON.stringify({url,method:opt.method||'GET',headers:opt.headers||{},body:typeof opt.body==='string'?opt.body:null,stream:true}))}catch(e){cleanup();nbP.delete(id);rej(e)}})}
 const FAV=document.querySelector('link[rel=icon]')?.href||'';
 async function notifyUser(title,body,chat){if(nbHas('notify')){try{await nbCall('notify',{title,body,chat})}catch{}return}
  try{if(document.hidden&&'Notification' in window&&Notification.permission==='granted')new Notification(title,{body,icon:FAV,tag:chat||'ms-ai'})}catch{}}
@@ -942,7 +964,12 @@ const BN={
 'MS-@i keeps everything in this browser. Turn this on to also keep a copy in a file in your phone’s storage — chats, notes, skills, settings and API keys. The file updates by itself after every change. On a new phone, choose the same file to get everything back.':'MS-@i সব কিছু এই ব্রাউজারে রাখে। এটি চালু করলে ফোনের স্টোরেজে একটি ফাইলেও কপি থাকবে — চ্যাট, নোট, স্কিল, সেটিংস ও API কী। প্রতিটি পরিবর্তনের পর ফাইলটি নিজে আপডেট হয়। নতুন ফোনে একই ফাইল বাছলে সব ফিরে আসবে।',
 'This way of opening the file does not allow saving, so keys and chats are lost on refresh. Open MS-@i in Chrome from a web link, or use Settings → Save to a file on this phone.':'এভাবে খুললে সেভ করা যায় না, তাই রিফ্রেশ দিলে কী ও চ্যাট হারিয়ে যায়। Chrome-এ ওয়েব লিংক থেকে MS-@i খুলুন, অথবা সেটিংস → ফোনের একটি ফাইলে সেভ ব্যবহার করুন।',
 'Translating':'অনুবাদ হচ্ছে','Translated to English from the original.':'মূল লেখা থেকে ইংরেজিতে অনুবাদ করা।','Searching wider':'আরও বিস্তৃত সার্চ','Connect an AI first':'আগে একটি AI যুক্ত করুন','Live Voice uses the best fast model from your API keys.':'লাইভ ভয়েস আপনার API কী থেকে সবচেয়ে ভালো দ্রুত মডেল ব্যবহার করে।','No Bangla voice on this phone — install it in Google Text-to-speech':'এই ফোনে বাংলা কণ্ঠ নেই — Google Text-to-speech-এ ইনস্টল করুন','Read aloud is not available on this device':'এই ডিভাইসে পড়ে শোনানো যাচ্ছে না',
-'Your API key is not valid (it was deleted, disabled or mistyped). Make a new key, then add it again in Settings → Connections.':'আপনার API কী বৈধ নয় (মুছে ফেলা, বন্ধ করা বা ভুল লেখা)। নতুন কী বানিয়ে সেটিংস → সংযোগে আবার যোগ করুন।','This model needs credit on your account. Choose a free model or add credit.':'এই মডেলের জন্য অ্যাকাউন্টে ক্রেডিট লাগবে। ফ্রি মডেল বাছুন বা ক্রেডিট যোগ করুন।','Key not valid — make a new key and add it again':'কী বৈধ নয় — নতুন কী বানিয়ে আবার যোগ করুন','Could not read that curl command':'curl কমান্ডটি পড়া যায়নি','Put {q} where the search words go, or {url} where the page link goes, in the curl':'curl-এ সার্চের শব্দের জায়গায় {q} বা পাতার লিংকের জায়গায় {url} দিন','Install App':'অ্যাপ ইনস্টল করুন','INSTALL APP':'অ্যাপ ইনস্টল','Install MS-@i App':'MS-@i অ্যাপ ইনস্টল করুন','Install to Home Screen':'হোম স্ক্রিনে ইনস্টল করুন'};
+'Your API key is not valid (it was deleted, disabled or mistyped). Make a new key, then add it again in Settings → Connections.':'আপনার API কী বৈধ নয় (মুছে ফেলা, বন্ধ করা বা ভুল লেখা)। নতুন কী বানিয়ে সেটিংস → সংযোগে আবার যোগ করুন।','This model needs credit on your account. Choose a free model or add credit.':'এই মডেলের জন্য অ্যাকাউন্টে ক্রেডিট লাগবে। ফ্রি মডেল বাছুন বা ক্রেডিট যোগ করুন।','Key not valid — make a new key and add it again':'কী বৈধ নয় — নতুন কী বানিয়ে আবার যোগ করুন','Could not read that curl command':'curl কমান্ডটি পড়া যায়নি','Put {q} where the search words go, or {url} where the page link goes, in the curl':'curl-এ সার্চের শব্দের জায়গায় {q} বা পাতার লিংকের জায়গায় {url} দিন',
+'API key':'API কী','cURL command':'cURL কমান্ড','CURL COMMAND':'CURL কমান্ড',
+'Reading the link...':'লিংক পড়া হচ্ছে...',"Couldn't play voice":'ভয়েস চালানো যায়নি',
+'Keys are still locked — enter your PIN to use them':'কী এখনো লক করা আছে — ব্যবহার করতে পিন দিন',
+'Saving to Downloads/MS-@i':'Downloads/MS-@i ফোল্ডারে সেভ হচ্ছে',
+'INSTALL APP':'অ্যাপ ইনস্টল','Install MS-@i App':'MS-@i অ্যাপ ইনস্টল করুন','Install to Home Screen':'হোম স্ক্রিনে ইনস্টল করুন','MS-@i installed':'MS-@i ইনস্টল হয়েছে'};
 const bd=x=>String(x).replace(/\d/g,d=>'০১২৩৪৫৬৭৮৯'[d]);
 const BNP=[[/^Added (\d+) files? to your library$/,(m,n)=>`লাইব্রেরিতে ${bd(n)}টি ফাইল যোগ হয়েছে`],[/^(\d+) FILES · ([\d.]+) MB$/,(m,n,z)=>`${bd(n)}টি ফাইল · ${bd(z)} MB`],[/^(\d+)k characters · (.+)$/,(m,n,w)=>`${bd(n)} হাজার অক্ষর · ${w}`],[/^(\d+) things? to fix$/,(m,n)=>`${bd(n)}টি জিনিস ঠিক করতে হবে`],[/^Last brief (.+)$/,(m,w)=>`শেষ সংক্ষেপ ${w}`],[/^Existing: (.+)\. Leave empty to remove\.$/,(m,f)=>`আছে: ${f}। খালি রাখলে ফোল্ডার থেকে সরবে।`],[/^(.+) · part (\d+)$/,(m,n,k)=>`${n} · অংশ ${bd(k)}`],[/^≈ (\d+) min · (\d+) AI calls · (\d+) searches$/,(m,a,b,c)=>`≈ ${bd(a)} মিনিট · ${bd(b)}টি AI কল · ${bd(c)}টি সার্চ`],[/^(.+) · Free$/,(m,n)=>`${n} · ফ্রি`],[/^(\d+) of (\d+) models work$/,(m,a,b)=>`${bd(b)}টির মধ্যে ${bd(a)}টি মডেল চলে`],[/^· (\d+) of (\d+) models work$/,(m,a,b)=>`· ${bd(b)}টির মধ্যে ${bd(a)}টি মডেল চলে`],[/^Checking which models work · (\d+)\/(\d+)$/,(m,a,b)=>`কোন মডেল চলে দেখা হচ্ছে · ${bd(a)}/${bd(b)}`],[/^Checking models (\d+)\/(\d+)$/,(m,a,b)=>`মডেল পরীক্ষা · ${bd(a)}/${bd(b)}`],[/^No model works with this key \((\d+) listed\)(.*)$/,(m,n,r)=>`এই কী দিয়ে কোনো মডেল চলে না (তালিকায় ${bd(n)}টি)${r}`],[/^Last saved (.+)$/,(m,t)=>`শেষ সেভ ${t}`],[/^Saving to (.+)$/,(m,t)=>`${t}-এ সেভ হচ্ছে`],[/^On · (.+)$/,(m,t)=>`চালু · ${t}`],[/^(.+) connected · (\d+) of (\d+) models work$/,(m,n,a,b)=>`${n} যুক্ত হয়েছে · ${bd(b)}টির মধ্যে ${bd(a)}টি মডেল চলে`],
  [/^(\d+) sources?$/,(m,n)=>`${bd(n)}টি উৎস`],[/^Searching (\d+) queries$/,(m,n)=>`${bd(n)}টি সার্চ চলছে`],[/^Reading (\d+) (pages|sources)$/,(m,n,w)=>`${bd(n)}টি ${w==='pages'?'পাতা':'উৎস'} পড়া হচ্ছে`],
@@ -965,7 +992,7 @@ function trTree(root){if(S.settings.lang!=='bn'||!root)return;
  const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let n;while(n=w.nextNode()){const p=n.parentElement;if(!p||p.closest(TR_SKIP))continue;const v=trText(n.nodeValue);if(v!=null&&v!==n.nodeValue)n.nodeValue=v}}
 function startLang(){document.documentElement.lang=S.settings.lang==='bn'?'bn':'en';if(S.settings.lang!=='bn')return;trTree(document.body);
  new MutationObserver(ms=>{for(const m of ms){const t=m.target.nodeType===1?m.target:m.target.parentElement;if(t&&t.closest('.md,.msg.u'))continue;if(m.type==='characterData')trTree(m.target);else m.addedNodes.forEach(trTree)}}).observe(document.body,{childList:true,subtree:true,characterData:true})}
-async function setLang(l){S.settings.lang=l;await flushSave();location.reload()}
+async function setLang(l){S.settings.lang=l;try{await flushSave()}catch{}location.reload()}
 /* text size: Small · Medium · Large · System (follows the phone/browser text size) */
 function textScale(){const f=S.settings.font==='default'?'medium':S.settings.font;if(f==='system'){const r=parseFloat(getComputedStyle(document.documentElement).fontSize)||16;return Math.min(1.6,Math.max(.8,r/16))}return {small:.9,medium:1,large:1.13}[f]||1}
 
@@ -976,7 +1003,7 @@ function inline(s,src){
  s=s.replace(/\[L(\d+)\]/g,(m,n)=>`<a class="cite lib" data-l="${n}">L${n}</a>`);
  s=s.replace(/\[(\d+(?:\s*[,–-]\s*\d+)*)(\?)?\]/g,(m,list,weak)=>{const ns=list.split(/\s*[,–-]\s*/).map(Number);if(!src||!ns.every(n=>n>=1&&n<=src.length))return src&&src.length?'':m;return ns.map(n=>`<a class="cite${weak?' weak':''}" data-n="${n}"${weak?' title="Number not found in this source"':''}>${n}</a>`).join('')});
  s=s.replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/(^|[^*])\*([^*\n]+)\*/g,'$1<i>$2</i>');
- s=s.replace(/(^|\s)(https?:\/\/[^\s<]+)/g,'$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+ s=s.replace(/(^|\s)(https?:\/\/[^\s<]+)/g,(m,sp,raw)=>{const clean=raw.replace(/[.,;:!?)]+$/,'');const trail=raw.slice(clean.length);return `${sp}<a href="${clean}" target="_blank" rel="noopener">${clean}</a>${trail}`});
  return s.replace(/\u0000c([^\u0000]*)\u0000/g,(m,b)=>`<code>${decodeURIComponent(escape(atob(b)))}</code>`)}
 function md(text,src){const L=esc(text).split('\n');let h='',i=0;
  while(i<L.length){let l=L[i];
@@ -1055,7 +1082,7 @@ async function send(text,attachments,opt={}){
  const hist=c.msgs.slice(0,-1).slice(-16);const histStr=hist.slice(0,-1).slice(-6).map(m=>`${m.role}: ${(m.content||'').slice(0,300)}`).join('\n');
  const ctrl=new AbortController();setBusy(ctrl);
  // Links typed in the message: read those exact pages, so answers come from that site
- const links=[...new Set((text||'').match(/https?:\/\/[^\s)\]>"']+/g)||[])].slice(0,2);
+ const links=[...new Set(((text||'').match(/https?:\/\/[^\s)\]>"']+/g)||[]).map(u=>u.replace(/[.,;:!?)]+$/,'')).filter(Boolean))].slice(0,2);
  if(links.length&&!deep){am.status='Reading the link...';updateMsgEl(c.msgs.length-1);
   const pages=await Promise.all(links.map(u=>fetchPageText(u).catch(()=>'')));
   const lctx=links.map((u,i)=>pages[i]&&pages[i].length>40?`[Linked page ${i+1}] ${u}\n${pages[i].slice(0,6000)}`:`[Linked page ${i+1}] ${u}\nThe page could not be read from this device. Say so clearly and do not guess what it contains.`).join('\n\n');
@@ -1155,11 +1182,13 @@ function vListen(){if(!voiceOn||vMuted||vTurnBusy||vRunning)return;
  vRec.lang=S.settings.voiceLang;vRec._said='';
  try{vRec.start();vRunning=true;vRetry=0;vState('Listening...')}catch(e){try{vRec.abort()}catch{}vRunning=false;if(++vRetry<=5)setTimeout(vListen,400);else{vState("Couldn't start the mic");vRetry=0}}
 }
-function startVoice(){if(!voiceModel()){addApi({title:'Connect your AI',hint:'Live Voice uses the best fast model from your API keys.',onDone:()=>{if(voiceModel())startVoice()}});return}warnedBn=false;vRunning=false;vTurnBusy=false;vRetry=0;if(!nbHas('speak')&&'speechSynthesis' in window){try{const u=new SpeechSynthesisUtterance(' ');u.volume=0;speechSynthesis.speak(u)}catch{}}voiceOn=true;stopSpeak();vMuted=false;$('#voice').classList.add('show');$('#vText').textContent='';vTimer=setInterval(()=>animBars($('#vState').textContent.startsWith('Listening')?.6:$('#vState').textContent.startsWith('Speaking')?.8:.25),140);vListen()}
-function endVoice(){voiceOn=false;vRunning=false;vTurnBusy=false;vRetry=0;clearInterval(vTimer);try{vRec&&vRec.abort()}catch{}stopSpeak();vCtrl&&vCtrl.abort();if(S.voiceChat&&cur()?.id!==S.voiceChat)renderThread();S.voiceChat=null;save();$('#voice').classList.remove('show')}
-$('.orb').onclick=()=>{if(!voiceOn||vMuted)return;if(speaking||vCtrl){stopSpeak();vCtrl&&vCtrl.abort();vCtrl=null;vTurnBusy=false;vRunning=false;try{vRec&&vRec.abort()}catch{}setTimeout(vListen,180)}};
+function startVoice(){if(!voiceModel()){addApi({title:'Connect your AI',hint:'Live Voice uses the best fast model from your API keys.',onDone:()=>{if(voiceModel())startVoice()}});return}
+ if(!nbHas('speak')&&'speechSynthesis'in window){try{const u=new SpeechSynthesisUtterance(' ');u.volume=0;u.rate=10;speechSynthesis.speak(u)}catch{}}
+ voiceOn=true;vRunning=false;vTurnBusy=false;vRetry=0;warnedBn=false;stopSpeak();vMuted=false;$('#vMute')?.classList.remove('on');$('#voice').classList.add('show');$('#vText').textContent='';clearInterval(vTimer);vTimer=setInterval(()=>animBars($('#vState').textContent.startsWith('Listening')?.6:$('#vState').textContent.startsWith('Speaking')?.8:.25),140);vListen()}
+function endVoice(){voiceOn=false;vRunning=false;vTurnBusy=false;vRetry=0;clearInterval(vTimer);try{vRec&&vRec.abort()}catch{}stopSpeak();vCtrl&&vCtrl.abort();vCtrl=null;if(S.voiceChat&&cur()?.id!==S.voiceChat)renderThread();S.voiceChat=null;save();$('#voice').classList.remove('show')}
+$('.orb').onclick=()=>{if(!voiceOn||vMuted)return;if(speaking||vCtrl){stopSpeak();vCtrl&&vCtrl.abort();vCtrl=null;vTurnBusy=false;try{vRec&&vRec.abort()}catch{}vRunning=false;setTimeout(vListen,180)}};
 $('#vEnd').onclick=endVoice;$('#vMenu').onclick=endVoice;
-$('#vMute').onclick=()=>{vMuted=!vMuted;$('#vMute').classList.toggle('on',vMuted);if(vMuted){vRunning=false;vTurnBusy=false;try{vRec&&vRec.abort()}catch{}vCtrl&&vCtrl.abort();stopSpeak();vState('Muted')}else vListen()};
+$('#vMute').onclick=()=>{vMuted=!vMuted;$('#vMute').classList.toggle('on',vMuted);if(vMuted){try{vRec&&vRec.abort()}catch{}vRunning=false;vCtrl&&vCtrl.abort();vCtrl=null;vTurnBusy=false;stopSpeak();vState('Muted')}else vListen()};
 
 /* ============ pages ============ */
 let stack=[],pageArg={};
@@ -1218,7 +1247,7 @@ BIND.settings=pg=>{pg.querySelector('#sWeb').onclick=e=>{S.settings.web=!S.setti
 PAGES.general=()=>`${head('General')}<div class="pb"><div class="fld"><label>THEME</label><div class="seg">${['dark','light','system'].map(t=>`<button data-th="${t}" class="${S.settings.theme===t?'on':''}">${t[0].toUpperCase()+t.slice(1)}</button>`).join('')}</div></div>
  <div class="fld"><label>APP LANGUAGE</label><div class="seg"><button data-lg="en" class="${S.settings.lang!=='bn'?'on':''}">English</button><button data-lg="bn" class="${S.settings.lang==='bn'?'on':''}">বাংলা</button></div></div>
  <div class="fld"><label>TEXT SIZE</label><div class="seg">${['small','medium','large','system'].map(t=>`<button data-fs="${t}" class="${(S.settings.font==='default'?'medium':S.settings.font)===t?'on':''}">${t[0].toUpperCase()+t.slice(1)}</button>`).join('')}</div></div>
- <div class="fld"><label>YOUR NAME</label><input class="inp" id="nm" value="${esc(S.settings.name)}" placeholder="Shown on the welcome screen"></div>${!isStandalone()?`<div class="fld"><label>INSTALL APP</label><button class="btn ghost" id="pwaBtn" style="margin-top:0">${pwaPrompt?'Install MS-@i App':'Install to Home Screen'}</button></div>`:``}</div>`;
+ <div class="fld"><label>YOUR NAME</label><input class="inp" id="nm" value="${esc(S.settings.name)}" placeholder="Shown on the welcome screen"></div>${!isStandalone()?`<div class="fld"><label>INSTALL APP</label><button class="btn ghost" id="pwaBtn" style="margin-top:0">${pwaPrompt?'Install MS-@i App':'Install to Home Screen'}</button></div>`:''}</div>`;
 BIND.general=pg=>{pg.querySelectorAll('[data-th]').forEach(b=>b.onclick=()=>{S.settings.theme=b.dataset.th;save();applyTheme();renderPage()});pg.querySelectorAll('[data-fs]').forEach(b=>b.onclick=()=>{S.settings.font=b.dataset.fs;save();applyTheme();renderPage()});pg.querySelectorAll('[data-lg]').forEach(b=>b.onclick=()=>{if(b.dataset.lg!==S.settings.lang)setLang(b.dataset.lg)});pg.querySelector('#nm').onchange=e=>{S.settings.name=e.target.value.trim().slice(0,40);save();toast('Saved')};const pb=pg.querySelector('#pwaBtn');if(pb)pb.onclick=triggerPwaInstall};
 PAGES.chatset=()=>`${head('Chat')}<div class="pb"><div class="fld"><label>RESPONSE STYLE</label><div class="seg">${['concise','balanced','detailed'].map(t=>`<button data-st="${t}" class="${S.settings.style===t?'on':''}">${t[0].toUpperCase()+t.slice(1)}</button>`).join('')}</div></div>
  <div class="fld"><label>SYSTEM INSTRUCTIONS</label><textarea class="inp" id="sys" placeholder="e.g. Always answer in Bangla. I am an agriculture student.">${esc(S.settings.system)}</textarea></div><button class="btn" id="sv">Save</button></div>`;
@@ -1233,12 +1262,27 @@ PAGES.privacy=()=>{const size=stateSize();return `${head('Privacy')}<div class="
  <div class="row" style="margin-top:8px">${ic('lock')}<span class="t"><b>Lock API keys with a PIN</b></span><button class="tg ${S.lock?'on':''}" id="pin"></button></div><div class="row">${ic('key')}<span class="t"><b>Include API keys in export</b></span><button class="tg" id="ik"></button></div>
  <button class="btn danger" id="ch">Clear chat history</button><button class="btn danger" id="ca">Erase everything</button></div>`};
 BIND.privacy=pg=>{let withKeys=false;pg.querySelector('#pin').onclick=async()=>{if(S.lock)await removePin();else await setPin();renderPage()};pg.querySelector('#ik').onclick=e=>{withKeys=!withKeys;e.currentTarget.classList.toggle('on',withKeys)};
- pg.querySelector('#ex').onclick=()=>{const d={app:'MS-@i',v:2,exported:new Date().toISOString(),chats:S.chats,saved:S.saved,notes:S.notes,settings:S.settings,tiers:S.tiers,skills:S.skills,providers:S.providers.map(p=>withKeys?p:{...p,key:''})};S.lastBackup=Date.now();save();download(`ms-ai-backup-${new Date().toISOString().slice(0,10)}.json`,JSON.stringify(d,null,1));toast('Backup downloaded')};
+ pg.querySelector('#ex').onclick=()=>{
+ const stripProv=p=>{
+  const clean={...p,key:'',keyEnc:null};
+  if(clean.req&&typeof clean.req==='object'){
+   const h={...(clean.req.headers||{})};
+   for(const k of Object.keys(h))if(/auth|key|token|secret|cookie/i.test(k))h[k]='';
+   clean.req={...clean.req,headers:h};
+  }
+  return clean;
+ };
+ const d={app:'MS-@i',v:2,exported:new Date().toISOString(),chats:S.chats,saved:S.saved,notes:S.notes,memory:S.memory,library:S.library,brief:S.brief,quick:S.quick,settings:S.settings,tiers:S.tiers,skills:S.skills,providers:S.providers.map(p=>withKeys?p:stripProv(p))};
+ S.lastBackup=Date.now();save();download(`ms-ai-backup-${new Date().toISOString().slice(0,10)}.json`,JSON.stringify(d,null,1));toast('Backup downloaded')};
  pg.querySelector('#im').onclick=()=>$('#fImport').click();
  pg.querySelector('#ch').onclick=async()=>{if(await dialog({title:'Clear all chats?',text:'Saved items and notes stay.',ok:'Clear',danger:true})){S.chats=[];S.cur=null;save();toast('History cleared');renderPage()}};
- pg.querySelector('#ca').onclick=async()=>{if(await dialog({title:'Erase everything?',text:'Chats, notes, keys and settings will be removed from this phone.',ok:'Erase',danger:true})){S=structuredClone(DEF);save();applyTheme();toast('Erased from this phone');closeAllPages();renderThread();updateModelBtn();updateGlobe();seedSkills()}}};
-$('#fImport').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{const d=JSON.parse(await f.text());if(!Array.isArray(d.chats))throw new Error('Not an MS-@i backup');const ids=new Set(S.chats.map(c=>c.id));S.chats=[...S.chats,...d.chats.filter(c=>!ids.has(c.id))];S.saved=[...S.saved,...(d.saved||[]).filter(x=>!S.saved.some(y=>y.id===x.id))];S.notes=[...S.notes,...(d.notes||[]).filter(x=>!S.notes.some(y=>y.id===x.id))];
- for(const p of d.providers||[])if(p.key&&!S.providers.some(x=>x.id===p.id))S.providers.push(p);for(const k of d.skills||[])if(!S.skills.some(x=>x.url===k.url))S.skills.push(k);if(d.tiers&&!resolveTier('ultra'))S.tiers={...S.tiers,...d.tiers};save();updateModelBtn();toast(`Imported ${d.chats.length} chats`);renderPage()}catch(err){toast('Import failed: '+err.message)}};
+ pg.querySelector('#ca').onclick=async()=>{if(await dialog({title:'Erase everything?',text:'Chats, notes, keys and settings will be removed from this phone.',ok:'Erase',danger:true})){S=structuredClone(DEF);pinKey=null;encCache.clear();fileH=null;fileState='off';idb.set('fileHandle',null).catch(()=>{});if(nbHas('biometricSave'))nbCall('biometricSave',{pin:''}).catch(()=>{});flushSave();applyTheme();toast('Erased from this phone');closeAllPages();renderThread();updateModelBtn();updateGlobe();seedSkills()}}};
+$('#fImport').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{const d0=JSON.parse(await f.text());const d=d0&&d0.state?d0.state:d0;if(!Array.isArray(d.chats))throw new Error('Not an MS-@i backup');const ids=new Set(S.chats.map(c=>c.id));S.chats=[...S.chats,...d.chats.filter(c=>!ids.has(c.id))];S.saved=[...S.saved,...(d.saved||[]).filter(x=>!S.saved.some(y=>y.id===x.id))];S.notes=[...S.notes,...(d.notes||[]).filter(x=>!S.notes.some(y=>y.id===x.id))];
+ S.memory=[...(S.memory||[]),...(d.memory||[]).filter(x=>!(S.memory||[]).some(y=>y.id===x.id))];
+ S.library=[...(S.library||[]),...(d.library||[]).filter(x=>!(S.library||[]).some(y=>y.id===x.id))];
+ if(Array.isArray(d.quick)&&d.quick.length)S.quick=d.quick;
+ if(d.brief&&typeof d.brief==='object')S.brief={...S.brief,...d.brief};
+ for(const p of d.providers||[])if((p.key||p.keyEnc||p.req)&&!S.providers.some(x=>x.id===p.id))S.providers.push(p);for(const k of d.skills||[])if(!S.skills.some(x=>x.url===k.url))S.skills.push(k);if(d.tiers&&!resolveTier('ultra'))S.tiers={...S.tiers,...d.tiers};save();updateModelBtn();toast(`Imported ${d.chats.length} chats`);renderPage()}catch(err){toast('Import failed: '+err.message)}};
 PAGES.about=()=>`${head('About MS-@i')}<div class="pb"><div style="display:grid;place-items:center;margin:26px 0"><div style="width:110px;height:110px;border-radius:28px;background:#161617;display:grid;place-items:center;color:#fff;box-shadow:0 10px 30px rgba(0,0,0,.3)">${LOGO.replace('viewBox','width="72" height="44" viewBox')}</div></div>
  <div class="card"><b>MS-@i</b> · version 2.0<br><span style="color:var(--tx2)">Fast, focused AI chat with smart search, Deep Research &amp; voice. Everything stays on this phone.</span></div>
  <div class="card" style="color:var(--tx2);font-size:calc(15px*var(--k))">How search works: your question is checked for time-sensitive, official or research intent → short queries are planned in Bangla and English → your search APIs run in parallel with failover → results are de-duplicated and ranked by relevance, source trust and freshness → pages are read → the answer cites every claim [1].</div>
@@ -1320,7 +1364,7 @@ function addApi({title='Connect API',hint='',onDone}={}){let pick='';
  const setMode=m=>{mode=m;s.querySelectorAll('[data-m]').forEach(b=>b.classList.toggle('on',b.dataset.m===m));s.querySelector('#qkw').hidden=m==='curl';s.querySelector('#qbw').hidden=m==='curl';s.querySelector('#qcw').hidden=m!=='curl';res.textContent=''};
  s.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>setMode(b.dataset.m));
  s.querySelector('#qe').onclick=()=>{const k=s.querySelector('#qk');k.type=k.type==='password'?'text':'password';s.querySelector('#qe').innerHTML=ic(k.type==='password'?'eyeoff':'eye')};
- const showPick=(msg,keepErr=false)=>{if(!keepErr)res.textContent=msg;s.querySelector('#qpick').innerHTML=`${keepErr?`<div style="font-size:calc(13.5px*var(--k));color:var(--tx2);margin:8px 0 4px">${esc(msg)}</div>`:``}<div class="lbl">WHICH SERVICE IS THIS KEY FOR?</div><div class="qrow">${PICK.map(p=>`<button class="chip" data-p="${esc(p.name)}">${esc(p.name)}</button>`).join('')}</div>`;
+ const showPick=(msg,keepErr)=>{if(keepErr){const d=document.createElement('div');d.style.cssText='margin-top:6px;color:var(--tx2);font-size:12px';d.textContent=msg;res.appendChild(d)}else res.textContent=msg;s.querySelector('#qpick').innerHTML=`<div class="lbl">WHICH SERVICE IS THIS KEY FOR?</div><div class="qrow">${PICK.map(p=>`<button class="chip" data-p="${esc(p.name)}">${esc(p.name)}</button>`).join('')}</div>`;
   s.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{pick=b.dataset.p;s.querySelectorAll('[data-p]').forEach(x=>x.classList.toggle('on',x===b));res.textContent='Tap Connect'})};
  go.onclick=async()=>{const key=s.querySelector('#qk').value.trim();let base=mode==='curl'?s.querySelector('#qcurl').value.trim():s.querySelector('#qb').value.trim();if(!key&&!base){toast(mode==='curl'?'Paste a curl command':'Paste an API key');return}
   if(base&&!/^https?:\/\//i.test(base)&&!/^curl\s/i.test(base))base='https://'+base;
@@ -1402,7 +1446,12 @@ PAGES.dbmon=()=>{const size=stateSize();const day=S.logs.filter(l=>l.l==='e'&&Da
 BIND.dbmon=pg=>{pg.querySelector('#cp').onclick=()=>{let n=0;S.chats.slice(5).forEach(c=>c.msgs.forEach(m=>{if(m.images?.length){m.images=[];n++}if(m.atts)m.atts=m.atts.map(x=>x.kind==='img'?{kind:'doc',name:'image'}:x);if(m.docText){m.docText='';n++}}));save();toast(`Compacted ${n} messages`);renderPage()}};
 
 /* ============ start ============ */
-(async()=>{try{navigator.storage?.persist?.()}catch{}let loadedObj=null;try{const d=await idb.get('state');if(d)loadedObj=JSON.parse(d)}catch{useIDB=false}if(nbHas('loadState')){const emptyLocal=!loadedObj||(!(loadedObj.providers&&loadedObj.providers.length)&&!(loadedObj.chats&&loadedObj.chats.length));if(emptyLocal){try{const nr=await nbCall('loadState',{});const nd=nr&&typeof nr.data==='string'?nr.data:'';if(nd){const no=JSON.parse(nd);if((no.providers&&no.providers.length)||(no.chats&&no.chats.length)||!loadedObj){loadedObj=no;if(useIDB){idb.set('state',nd).catch(()=>{})}}}}catch{}}}booted=true;if(loadedObj){const o=loadedObj;S={...structuredClone(DEF),...o,settings:{...DEF.settings,...(o.settings||{})},usage:{...DEF.usage,...(o.usage||{})},tiers:{...DEF.tiers,...(o.tiers||{})}};applyTheme();updateGlobe();if(S.cur&&!cur())S.cur=null;fixJobs();renderThread();updateModelBtn()}else save();
+(async()=>{try{navigator.storage?.persist?.()}catch{}try{
+  let d=await idb.get('state');
+  if(!d&&nbHas('loadState')){try{const nr=await nbCall('loadState',{});if(nr&&nr.data&&nr.data.length>2){d=nr.data;try{await idb.set('state',d)}catch{}}}catch(e){log('Native loadState: '+e.message,'e')}}
+  booted=true;
+  if(d){const o=JSON.parse(d);S={...structuredClone(DEF),...o,settings:{...DEF.settings,...(o.settings||{})},usage:{...DEF.usage,...(o.usage||{})},tiers:{...DEF.tiers,...(o.tiers||{})}};applyTheme();updateGlobe();if(S.cur&&!cur())S.cur=null;fixJobs();renderThread();updateModelBtn()}else save();
+ }catch{useIDB=false;if(nbHas('loadState')){try{const nr=await nbCall('loadState',{});if(nr&&nr.data&&nr.data.length>2){const o=JSON.parse(nr.data);S={...structuredClone(DEF),...o,settings:{...DEF.settings,...(o.settings||{})},usage:{...DEF.usage,...(o.usage||{})},tiers:{...DEF.tiers,...(o.tiers||{})}};applyTheme();updateGlobe();if(S.cur&&!cur())S.cur=null;fixJobs();renderThread();updateModelBtn()}}catch{}}booted=true}
  if(!(await storageWorks())){await dialog({title:'MS-@i cannot save here',text:'This way of opening the file does not allow saving, so keys and chats are lost on refresh. Open MS-@i in Chrome from a web link, or use Settings → Save to a file on this phone.',ok:'OK'})}
  if(S.lock)await unlockKeys();
  S.chats.forEach(c=>c.msgs.forEach(m=>{if(m.images&&m.atts)delete m.images}));
@@ -1420,5 +1469,4 @@ fixJobs();renderThread();updateModelBtn();
 addEventListener('keydown',e=>{if(e.key==='Escape'){if($('#dlg').classList.contains('show'))return;if($('#sheet').classList.contains('show'))closeSheet();else if($('#voice').classList.contains('show'))endVoice();else if(stack.length)back();else closeDrawer()}});
 matchMedia('(prefers-color-scheme: light)').addEventListener?.('change',applyTheme);
 if('speechSynthesis' in window)speechSynthesis.getVoices();
-
 }

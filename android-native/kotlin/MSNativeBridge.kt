@@ -49,8 +49,11 @@ import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
 import java.security.KeyStore
+import java.text.SimpleDateFormat
+import java.time.Instant
 import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -66,9 +69,11 @@ class MSNativeBridge(
 ) {
     companion object {
         const val CHANNEL_ID = "msai_notifications"
+        const val ALARMS_PREFS_NAME = "msai_alarms_prefs"
+        const val DAILY_BRIEF_REQ_CODE = 4401
         private const val PREFS_NAME = "msai_biometric_prefs"
         private const val KEY_ALIAS = "msai_biometric_aes_key"
-        private const val DAILY_BRIEF_REQ_CODE = 4401
+        private const val MAX_TTS_CHUNK_LEN = 3500
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -94,6 +99,7 @@ class MSNativeBridge(
     private var speechRecognizer: SpeechRecognizer? = null
     private var activeListenId: String? = null
     private var lastPartialText: String = ""
+    private var activePrintWebView: WebView? = null
 
     init {
         try {
@@ -233,6 +239,11 @@ class MSNativeBridge(
             try {
                 speechRecognizer?.destroy()
                 speechRecognizer = null
+            } catch (_: Exception) {
+            }
+            try {
+                activePrintWebView?.destroy()
+                activePrintWebView = null
             } catch (_: Exception) {
             }
             try {
@@ -400,21 +411,61 @@ class MSNativeBridge(
                 }
 
                 engine.setSpeechRate(1.03f)
-                val utterId = "u_$id"
-                pendingUtterances[utterId] = id
+                val chunks = splitTtsChunks(text, MAX_TTS_CHUNK_LEN)
+                val finalUtterId = "u_$id"
+                pendingUtterances[finalUtterId] = id
 
                 val params = Bundle().apply {
                     putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
                 }
-                val rc = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, utterId)
+
+                var rc = TextToSpeech.SUCCESS
+                for (i in chunks.indices) {
+                    val queueMode = if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                    val uid = if (i == chunks.lastIndex) finalUtterId else "u_${id}_p$i"
+                    rc = engine.speak(chunks[i], queueMode, params, uid)
+                    if (rc != TextToSpeech.SUCCESS) break
+                }
+
                 if (rc != TextToSpeech.SUCCESS) {
-                    pendingUtterances.remove(utterId)
+                    pendingUtterances.remove(finalUtterId)
                     rejectJs(id, "Could not start speech playback")
                 }
             } catch (e: Exception) {
                 rejectJs(id, e.message ?: "Speech error")
             }
         }
+    }
+
+    private fun splitTtsChunks(text: String, maxLen: Int): List<String> {
+        if (text.length <= maxLen) return listOf(text)
+        val out = mutableListOf<String>()
+        var start = 0
+        while (start < text.length) {
+            val endLimit = minOf(start + maxLen, text.length)
+            if (endLimit == text.length) {
+                out.add(text.substring(start).trim())
+                break
+            }
+            // Prefer breaking on sentence boundary (., !, ?, Bangla dari ।, or newline)
+            var splitAt = -1
+            for (i in endLimit downTo start + (maxLen / 2)) {
+                val c = text[i - 1]
+                if (c == '.' || c == '!' || c == '?' || c == '\u0964' || c == '\n') {
+                    splitAt = i
+                    break
+                }
+            }
+            if (splitAt == -1) {
+                val lastSpace = text.lastIndexOf(' ', endLimit)
+                splitAt = if (lastSpace > start + (maxLen / 3)) lastSpace else endLimit
+            }
+            val chunk = text.substring(start, splitAt).trim()
+            if (chunk.isNotEmpty()) out.add(chunk)
+            start = splitAt
+            while (start < text.length && text[start].isWhitespace()) start++
+        }
+        return if (out.isEmpty()) listOf(text.take(maxLen)) else out
     }
 
     private fun stopSpeakInternal() {
@@ -607,8 +658,65 @@ class MSNativeBridge(
 
     // ==================== 5. REMIND ====================
 
+    private fun parseReminderEpochMs(args: JSONObject): Long {
+        val raw = args.opt("at")
+        val fallback = System.currentTimeMillis() + 60_000L
+        if (raw == null || raw == JSONObject.NULL) return fallback
+        if (raw is Number) {
+            val v = raw.toLong()
+            return if (v > 0L) v else fallback
+        }
+        val str = raw.toString().trim()
+        if (str.isEmpty()) return fallback
+        str.toLongOrNull()?.let { if (it > 0L) return it }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                return Instant.parse(str).toEpochMilli()
+            } catch (_: Exception) {
+            }
+        }
+        val patterns = arrayOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ssXXX"
+        )
+        for (pattern in patterns) {
+            try {
+                val sdf = SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                val parsed = sdf.parse(str)
+                if (parsed != null) return parsed.time
+            } catch (_: Exception) {
+            }
+        }
+        return fallback
+    }
+
+    private fun persistReminderForReboot(at: Long, title: String, body: String) {
+        try {
+            val prefs = activity.getSharedPreferences(ALARMS_PREFS_NAME, Context.MODE_PRIVATE)
+            val arr = JSONArray(prefs.getString("reminders_json", "[]") ?: "[]")
+            val next = JSONArray()
+            val now = System.currentTimeMillis()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (item.optLong("at", 0L) > now) next.put(item)
+            }
+            next.put(
+                JSONObject()
+                    .put("at", at)
+                    .put("title", title)
+                    .put("body", body)
+            )
+            prefs.edit().putString("reminders_json", next.toString()).apply()
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun handleRemind(id: String, args: JSONObject) {
-        val at = args.optLong("at", System.currentTimeMillis() + 60_000L)
+        val at = parseReminderEpochMs(args)
         val title = args.optString("title", "MS-@i Reminder")
         val body = args.optString("body", "")
 
@@ -616,7 +724,7 @@ class MSNativeBridge(
             putExtra("title", title)
             putExtra("body", body)
         }
-        val reqCode = (at % 100000).toInt()
+        val reqCode = ((at xor (at ushr 32)).toInt() and 0x7FFFFFFF) % 100000
         val pi = PendingIntent.getBroadcast(
             activity,
             reqCode,
@@ -626,6 +734,7 @@ class MSNativeBridge(
 
         val am = activity.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         scheduleExactOrFallback(am, at, pi)
+        persistReminderForReboot(at, title, body)
         resolveJs(id, JSONObject().put("ok", true).put("at", at).toString())
     }
 
@@ -733,7 +842,12 @@ class MSNativeBridge(
 
         mainHandler.post {
             try {
+                try {
+                    activePrintWebView?.destroy()
+                } catch (_: Exception) {
+                }
                 val printWebView = WebView(activity)
+                activePrintWebView = printWebView
                 printWebView.webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView, url: String?) {
                         val printManager = activity.getSystemService(Context.PRINT_SERVICE) as PrintManager
@@ -812,7 +926,12 @@ class MSNativeBridge(
     private fun handleBiometricSave(id: String, args: JSONObject) {
         val pin = args.optString("pin", "")
         if (pin.isEmpty()) {
-            rejectJs(id, "Empty PIN")
+            // Empty PIN explicitly clears any stored biometric credential (e.g., on Erase Everything)
+            activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .remove("pin_ct")
+                .remove("pin_iv")
+                .apply()
+            resolveJs(id, JSONObject().put("ok", true).put("cleared", true).toString())
             return
         }
         runBiometricPrompt("Save PIN with Biometrics") { ok, err ->
@@ -911,8 +1030,10 @@ class MSNativeBridge(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val alarmPrefs = activity.getSharedPreferences(ALARMS_PREFS_NAME, Context.MODE_PRIVATE)
         if (time.isEmpty()) {
             am.cancel(pi)
+            alarmPrefs.edit().remove("daily_brief_time").apply()
             resolveJs(id, JSONObject().put("scheduled", false).toString())
             return
         }
@@ -931,6 +1052,7 @@ class MSNativeBridge(
             }
         }
         scheduleExactOrFallback(am, cal.timeInMillis, pi)
+        alarmPrefs.edit().putString("daily_brief_time", time).apply()
         resolveJs(id, JSONObject().put("scheduled", true).put("time", time).toString())
     }
 

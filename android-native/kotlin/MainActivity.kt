@@ -55,8 +55,13 @@ class MainActivity : AppCompatActivity() {
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var cameraPhotoUri: Uri? = null
 
-    private var pendingPermissionCallback: ((Boolean) -> Unit)? = null
-    private var pendingWebPermissionRequest: PermissionRequest? = null
+    private data class QueuedPermission(
+        val permissions: Array<String>,
+        val onResult: (Boolean) -> Unit
+    )
+
+    private val permissionQueue = ArrayDeque<QueuedPermission>()
+    private var activePermissionRequest: QueuedPermission? = null
 
     private lateinit var permissionLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var fileChooserLauncher: ActivityResultLauncher<Intent>
@@ -70,19 +75,10 @@ class MainActivity : AppCompatActivity() {
             ActivityResultContracts.RequestMultiplePermissions()
         ) { results ->
             val allGranted = results.values.isNotEmpty() && results.values.all { it }
-            val cb = pendingPermissionCallback
-            pendingPermissionCallback = null
-            cb?.invoke(allGranted)
-
-            val webReq = pendingWebPermissionRequest
-            pendingWebPermissionRequest = null
-            if (webReq != null) {
-                if (allGranted) {
-                    webReq.grant(webReq.resources)
-                } else {
-                    webReq.deny()
-                }
-            }
+            val current = activePermissionRequest
+            activePermissionRequest = null
+            current?.onResult?.invoke(allGranted)
+            drainPermissionQueue()
         }
 
         fileChooserLauncher = registerForActivityResult(
@@ -216,8 +212,13 @@ class MainActivity : AppCompatActivity() {
                     if (needed.isEmpty()) {
                         request.grant(request.resources)
                     } else {
-                        pendingWebPermissionRequest = request
-                        permissionLauncher.launch(needed.toTypedArray())
+                        enqueuePermissions(needed.toTypedArray()) { allGranted ->
+                            if (allGranted) {
+                                request.grant(request.resources)
+                            } else {
+                                request.deny()
+                            }
+                        }
                     }
                 }
             }
@@ -381,9 +382,28 @@ class MainActivity : AppCompatActivity() {
             return
         }
         runOnUiThread {
-            pendingPermissionCallback = onResult
-            permissionLauncher.launch(arrayOf(permission))
+            enqueuePermissions(arrayOf(permission), onResult)
         }
+    }
+
+    private fun enqueuePermissions(permissions: Array<String>, onResult: (Boolean) -> Unit) {
+        permissionQueue.addLast(QueuedPermission(permissions, onResult))
+        drainPermissionQueue()
+    }
+
+    private fun drainPermissionQueue() {
+        if (activePermissionRequest != null) return
+        val next = permissionQueue.removeFirstOrNull() ?: return
+        val allAlreadyGranted = next.permissions.all {
+            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+        }
+        if (allAlreadyGranted) {
+            next.onResult(true)
+            drainPermissionQueue()
+            return
+        }
+        activePermissionRequest = next
+        permissionLauncher.launch(next.permissions)
     }
 
     private fun createCameraIntent(): Intent? {
