@@ -25,18 +25,6 @@
         </intent>
     </shortcut>
     <shortcut
-        android:shortcutId="translate"
-        android:enabled="true"
-        android:icon="@mipmap/ic_launcher"
-        android:shortcutShortLabel="@string/shortcut_translate">
-        <intent
-            android:action="android.intent.action.VIEW"
-            android:targetPackage="com.msai.app"
-            android:targetClass="com.msai.app.MainActivity">
-            <extra android:name="msai_action" android:value="translate" />
-        </intent>
-    </shortcut>
-    <shortcut
         android:shortcutId="daily_brief"
         android:enabled="true"
         android:icon="@mipmap/ic_launcher"

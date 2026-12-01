@@ -653,6 +653,7 @@ class MSNativeBridge(
             .replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val mime = args.optString("mime", "application/octet-stream").ifBlank { "application/octet-stream" }
         val rawData = args.optString("data", "")
+        val overwrite = args.optBoolean("overwrite", false)
 
         val bytes: ByteArray = if (rawData.startsWith("data:") && rawData.contains(",")) {
             val b64 = rawData.substringAfter(",")
@@ -662,19 +663,55 @@ class MSNativeBridge(
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, name)
-                put(MediaStore.Downloads.MIME_TYPE, mime)
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/MS-Ai")
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
+            val relPath = Environment.DIRECTORY_DOWNLOADS + "/MS-Ai/"
             val resolver = activity.contentResolver
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("Could not create file in Downloads")
-            resolver.openOutputStream(uri)?.use { it.write(bytes) }
-            values.clear()
-            values.put(MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
+            var targetUri: android.net.Uri? = null
+
+            if (overwrite) {
+                try {
+                    val projection = arrayOf(MediaStore.Downloads._ID)
+                    val selection = "${MediaStore.Downloads.DISPLAY_NAME} = ? AND (${MediaStore.Downloads.RELATIVE_PATH} = ? OR ${MediaStore.Downloads.RELATIVE_PATH} = ?)"
+                    val selArgs = arrayOf(name, relPath, Environment.DIRECTORY_DOWNLOADS + "/MS-Ai")
+                    resolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, projection, selection, selArgs, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val existingId = cursor.getLong(0)
+                            targetUri = android.content.ContentUris.withAppendedId(
+                                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                existingId
+                            )
+                        }
+                    }
+                } catch (_: Throwable) {
+                    targetUri = null
+                }
+            }
+
+            if (targetUri != null) {
+                try {
+                    resolver.openOutputStream(targetUri!!, "wt")?.use { it.write(bytes) }
+                } catch (_: Throwable) {
+                    try {
+                        resolver.delete(targetUri!!, null, null)
+                    } catch (_: Throwable) {
+                    }
+                    targetUri = null
+                }
+            }
+
+            if (targetUri == null) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/MS-Ai")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("Could not create file in Downloads")
+                resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
         } else {
             @Suppress("DEPRECATION")
             val dir = File(
@@ -682,7 +719,7 @@ class MSNativeBridge(
                 "MS-Ai"
             )
             dir.mkdirs()
-            FileOutputStream(File(dir, name)).use { it.write(bytes) }
+            FileOutputStream(File(dir, name), false).use { it.write(bytes) }
         }
 
         resolveJs(id, JSONObject().put("saved", name).toString())

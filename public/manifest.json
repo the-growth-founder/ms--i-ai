@@ -39,10 +39,6 @@
       "url": "/?action=voice"
     },
     {
-      "name": "Translate",
-      "url": "/?action=translate"
-    },
-    {
       "name": "Daily Brief",
       "url": "/?action=brief"
     }

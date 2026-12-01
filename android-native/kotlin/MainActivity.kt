@@ -316,6 +316,9 @@ class MainActivity : AppCompatActivity() {
                 webView.evaluateJavascript(
                     """
                     (() => {
+                      if (window.__nb && typeof window.__nb.back === 'function') {
+                        return window.__nb.back() ? 'handled' : 'exit';
+                      }
                       const p = document.getElementById('page');
                       if (p && p.classList.contains('show')) {
                         const b = p.querySelector('[data-back]');

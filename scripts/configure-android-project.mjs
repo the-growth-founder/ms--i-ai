@@ -144,7 +144,7 @@ if (fs.existsSync(shortcutsSrc)) {
   fs.mkdirSync(valuesDir, { recursive: true });
   fs.writeFileSync(
     path.join(valuesDir, 'msai_shortcuts_strings.xml'),
-    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="shortcut_new_chat">New Chat</string>\n    <string name="shortcut_live_voice">Live Voice</string>\n    <string name="shortcut_translate">Translate</string>\n    <string name="shortcut_daily_brief">Daily Brief</string>\n</resources>\n`,
+    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="shortcut_new_chat">New Chat</string>\n    <string name="shortcut_live_voice">Live Voice</string>\n    <string name="shortcut_daily_brief">Daily Brief</string>\n</resources>\n`,
     'utf8'
   );
 
