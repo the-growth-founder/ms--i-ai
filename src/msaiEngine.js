@@ -135,8 +135,36 @@ function detectApi(key,base){key=(key||'').trim();base=trimBase((base||'').trim(
  for(const [re,c] of KNOWN)if(re.test(key))return {...c};
  return null}
 const allModels=()=>provs('model').flatMap(p=>(p.models||[]).map(m=>({pid:p.id,model:m,label:`${m}`,pname:p.name})));
+const busyUntil=new Map();
+const modelKey=(p,m)=>`${p.id}:${m}`;
+const isCooled=(p,m)=>(busyUntil.get(modelKey(p,m))||0)>Date.now();
+const isBusyErr=e=>{if(!e)return false;const m=String(e.message||'');return e.status===429||/^429\b/.test(m)||/rate.?limit|too many requests|temporarily rate-limited|quota exceeded|resource_exhausted/i.test(m)};
+const waitAbort=(ms,sig)=>new Promise((res,rej)=>{if(sig?.aborted)return rej(new DOMException('Stopped','AbortError'));const t=setTimeout(()=>{sig?.removeEventListener('abort',on);res()},ms);const on=()=>{clearTimeout(t);rej(new DOMException('Stopped','AbortError'))};sig?.addEventListener('abort',on,{once:true})});
 const tierRef=t=>{const x=S.tiers[t];const p=x&&S.providers.find(p=>p.id===x.pid&&p.type==='model'&&p.enabled!==false);return p?{p,model:x.model}:null};
-function tierOrder(t){const o=[],seen=new Set();for(const k of [t,'ultra','fast','mini']){const r=tierRef(k);if(r&&!seen.has(r.p.id+r.model)){seen.add(r.p.id+r.model);o.push(r)}}if(!o.length){const p=provs('model').find(p=>p.models?.length);if(p)o.push({p,model:p.models[0]})}return o}
+function tierOrder(t,opt={}){const o=[],seen=new Set(),add=r=>{if(!r||!r.p||!r.model)return;const k=modelKey(r.p,r.model);if(!seen.has(k)){seen.add(k);o.push(r)}};
+ for(const k of [t,'ultra','fast','mini'])add(tierRef(k));
+ if(!o.length){const p=provs('model').find(p=>p.models?.length);if(p)add({p,model:p.models[0]})}
+ if(opt.expand){const lim=opt.limit??8,primPid=o[0]?.p?.id,wantFast=t==='fast'||t==='mini';
+  const pool=[];
+  for(const p of provs('model')){
+   if(p.status==='bad'&&/not valid/i.test(p.lastError||''))continue;
+   for(const m of p.models||[]){if(NOT_CHAT.test(m))continue;const a=p.access?.[m];if(a&&['noaccess','credit','auth'].includes(a.s))continue;
+    if(seen.has(modelKey(p,m)))continue;
+    const otherP=primPid&&p.id!==primPid?0:1;
+    const orAuto=isOR(p)&&m==='openrouter/free'?0:1;
+    const okScore=a?.s==='ok'?0:a?.s==='listed'?1:2;
+    const reasScore=wantFast&&REASONING.test(m)?1:0;
+    const coolScore=isCooled(p,m)?1:0;
+    const vendor=m.includes('/')?m.split('/')[0].toLowerCase():p.id;
+    pool.push({p,model:m,vendor,key:coolScore*100+otherP*20+orAuto*10+reasScore*5+okScore*2+(a?.ms||3000)/1e5})}}
+  pool.sort((a,b)=>a.key-b.key);
+  const usedVendors=new Set(o.map(r=>r.model.includes('/')?r.model.split('/')[0].toLowerCase():r.p.id));
+  const picked=[];
+  for(const x of pool){if(picked.length>=lim)break;if(!usedVendors.has(x.vendor)){usedVendors.add(x.vendor);picked.push(x)}}
+  for(const x of pool){if(picked.length>=lim)break;if(!picked.includes(x))picked.push(x)}
+  for(const x of picked)add({p:x.p,model:x.model})}
+ if(o.length>1){const fresh=o.filter(r=>!isCooled(r.p,r.model)),cooled=o.filter(r=>isCooled(r.p,r.model));if(fresh.length)return [...fresh,...cooled]}
+ return o}
 const resolveTier=t=>tierOrder(t||'ultra')[0]||null;
 function autoAssign(){const acc=m=>S.providers.find(p=>p.id===m.pid)?.access?.[m.model];const bad=m=>{const s=acc(m)?.s;return s==='down'||s==='busy'?1:0};const ms=allModels().sort((a,b)=>((acc(a)?.s==='ok'?0:1)-(acc(b)?.s==='ok'?0:1))||(bad(a)-bad(b))||((acc(a)?.ms||9e3)-(acc(b)?.ms||9e3)));if(!ms.length)return;const small=/mini|flash-lite|nano|haiku|small|8b|7b|lite|tiny/i,fast=/flash|turbo|fast|haiku|sonnet|instant|4o-mini|gpt-4\.1-mini|air/i,strong=/opus|pro|ultra|gpt-5|gpt-4\.1|o3|o1|reason|r1|large|405b|70b|sonnet|4o/i;
  const filt=ms.filter(m=>!/embed|tts|whisper|dall|image|audio|moderation|realtime|transcribe|search|guard/i.test(m.model));const L=filt.length?filt:ms;
@@ -147,7 +175,7 @@ function autoAssign(){const acc=m=>S.providers.find(p=>p.id===m.pid)?.access?.[m
 /* fetch with timeout + parent abort */
 async function xf(url,opt={},ms=30000,parent){const c=new AbortController();const t=setTimeout(()=>c.abort('timeout'),ms);const on=()=>c.abort('stopped');parent&&parent.addEventListener('abort',on);try{return await (nbHas('http')?nbFetch(url,opt,c.signal):fetch(url,{...opt,signal:c.signal}))}catch(e){if(parent?.aborted)throw new DOMException('Stopped','AbortError');if(c.signal.aborted)throw new Error('Timed out');if(nbHas('http')&&e&&e.message&&!/Failed to fetch/i.test(e.message))throw new Error('Network error: '+e.message);throw new Error('Network/CORS blocked — this API may not allow calls from a browser')}finally{clearTimeout(t);parent&&parent.removeEventListener('abort',on)}}
 const authH=p=>p.auth==='x-api-key'?{'x-api-key':p.key||''}:p.auth==='api-key'?{'api-key':p.key||''}:{Authorization:'Bearer '+(p.key||'')};
-async function okj(res){if(!res.ok){let t='';try{t=await res.text()}catch{}let m=t;try{const j=JSON.parse(t);m=j.error?.message||j.message||j.detail||j.error||t}catch{}throw new Error(`${res.status} ${typeof m==='string'?m.slice(0,180):JSON.stringify(m).slice(0,180)}`)}return res.json()}
+async function okj(res){if(!res.ok){let t='';try{t=await res.text()}catch{}let m=t;try{const j=JSON.parse(t);const base=j.error?.message||j.message||j.detail||j.error||t;const raw=j.error?.metadata?.raw;const prov=j.error?.metadata?.provider_name;m=typeof raw==='string'&&raw&&!String(base).includes(raw.slice(0,24))?`${base}${prov?` (${prov})`:''}: ${raw}`:base}catch{}const err=new Error(`${res.status} ${typeof m==='string'?m.slice(0,220):JSON.stringify(m).slice(0,220)}`);err.status=res.status;const ra=res.headers?.get?.('retry-after');if(ra){const sec=/^\d+$/.test(ra.trim())?+ra.trim():Math.ceil((Date.parse(ra)-Date.now())/1000);if(sec>0&&Number.isFinite(sec))err.retryAfter=sec}throw err}return res.json()}
 const trimBase=b=>(b||'').replace(/\/+$/,'');
 
 /* ---- model listing ---- */
@@ -160,8 +188,19 @@ async function listModels(p){const b=trimBase(p.base);let j;
 /* ---- streaming LLM ---- */
 async function* sse(res){const rd=res.body.getReader(),dec=new TextDecoder();let buf='';for(;;){const {done,value}=await rd.read();if(done)break;buf+=dec.decode(value,{stream:true});let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i).replace(/\r$/,'');buf=buf.slice(i+1);if(line.startsWith('data:')){const d=line.slice(5).trim();if(d&&d!=='[DONE]')yield d}}}}
 const splitData=u=>{const m=/^data:([^;]+);base64,(.*)$/.exec(u)||[];return {mime:m[1]||'image/jpeg',data:m[2]||''}};
-async function llm(o){const order=tierOrder(o.tier);if(!order.length)throw Object.assign(new Error('No AI model connected'),{code:'nomodel'});let last;
- for(const r of order){let got=false;try{return await llmOne(r,{...o,onDelta:t=>{got=true;o.onDelta&&o.onDelta(t)}})}catch(e){if(e.name==='AbortError'||got)throw e;last=e;log(`Model ${r.p.name}/${r.model}: ${e.message}`,'e');noteModelError(r.p,r.model,e)}}throw last}
+async function llm(o){const order=tierOrder(o.tier,{expand:true,limit:o.maxFallbacks??8});if(!order.length)throw Object.assign(new Error('No AI model connected'),{code:'nomodel'});let last,hadBusy=false,retryMs=2500;const badAuth=new Set();
+ const runList=async(list,isRetry)=>{for(let i=0;i<list.length;i++){const r=list[i];if(badAuth.has(r.p.id))continue;
+  if((i>0||isRetry)&&o.onStatus)o.onStatus(isRetry?'Rate limited — retrying shortly...':isBusyErr(last)?'Switching model (rate limited)...':'Trying backup model...');
+  let got=false;try{return await llmOne(r,{...o,onDelta:t=>{got=true;o.onDelta&&o.onDelta(t)}})}
+  catch(e){if(e.name==='AbortError'||got)throw e;last=e;log(`Model ${r.p.name}/${r.model}: ${e.message}`,'e');noteModelError(r.p,r.model,e);
+   const st=e.status||(+(String(e.message||'').match(/^(\d{3})/)||[])[1]||0);
+   if(accessOf(st,e.message)==='auth')badAuth.add(r.p.id);
+   if(isBusyErr(e)){hadBusy=true;if(e.retryAfter)retryMs=Math.min(6000,Math.max(1500,e.retryAfter*1000))}}}return null};
+ const first=await runList(order,false);if(first)return first;
+ if(hadBusy&&!o.noRetry){o.onStatus&&o.onStatus('Rate limited — retrying shortly...');await waitAbort(retryMs,o.signal);
+  const retryList=order.filter(r=>!badAuth.has(r.p.id)).slice(0,2);
+  const second=await runList(retryList,true);if(second)return second}
+ S.usage.err++;save();throw last}
 async function llmOne(r,{system,messages,onDelta,onThink,signal,maxTokens=4096}){
  const {p,model}=r;const b=trimBase(p.base);const t0=performance.now();let out='';S.usage.req++;
  S.usage.tin+=Math.round((system.length+messages.reduce((a,m)=>a+m.content.length,0))/4);
@@ -170,7 +209,7 @@ async function llmOne(r,{system,messages,onDelta,onThink,signal,maxTokens=4096})
   const msgs=messages.map(m=>({role:m.role,content:[...(m.images||[]).map(u=>{const d=splitData(u);return {type:'image',source:{type:'base64',media_type:d.mime,data:d.data}}}),{type:'text',text:m.content||' '}]}));
   res=await xf(b+'/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':p.key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model,max_tokens:maxTokens,system,messages:msgs,stream:true})},120000,signal);
   if(!res.ok)await okj(res);
-  for await(const d of sse(res)){let j;try{j=JSON.parse(d)}catch{continue}if(j.type==='content_block_delta'){if(j.delta.text){out+=j.delta.text;onDelta&&onDelta(out)}else if(j.delta.thinking)onThink&&onThink(j.delta.thinking)}else if(j.type==='error')throw new Error(j.error?.message||'Stream error')}
+  for await(const d of sse(res)){let j;try{j=JSON.parse(d)}catch{continue}if(j.type==='content_block_delta'){if(j.delta.text){out+=j.delta.text;onDelta&&onDelta(out)}else if(j.delta.thinking)onThink&&onThink(j.delta.thinking)}else if(j.type==='error'){const err=new Error(j.error?.message||'Stream error');if(/rate_limit/i.test(j.error?.type||''))err.status=429;throw err}}
  }else if(p.format==='gemini'){
   const contents=messages.map(m=>({role:m.role==='assistant'?'model':'user',parts:[...(m.images||[]).map(u=>{const d=splitData(u);return {inline_data:{mime_type:d.mime,data:d.data}}}),{text:m.content||' '}]}));
   res=await xf(`${b}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(p.key)}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents,generationConfig:{maxOutputTokens:maxTokens}})},120000,signal);
@@ -181,11 +220,11 @@ async function llmOne(r,{system,messages,onDelta,onThink,signal,maxTokens=4096})
   const go=x=>xf(b+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',...authH(p)},body:JSON.stringify({model,messages:msgs,stream:true,...x})},120000,signal);
   res=await go(maxTokens<4096?{max_tokens:maxTokens}:{});if(res.status===400&&maxTokens<4096){const t=await res.clone().text();if(/max_tokens|unsupported/i.test(t))res=await go({})}
   if(!res.ok)await okj(res);
-  for await(const d of sse(res)){let j;try{j=JSON.parse(d)}catch{continue}const dl=j.choices?.[0]?.delta||{};const th=dl.reasoning_content||dl.reasoning;if(th)onThink&&onThink(th);if(dl.content){out+=dl.content;onDelta&&onDelta(out)}if(j.error)throw new Error(j.error.message||'Stream error')}
+  for await(const d of sse(res)){let j;try{j=JSON.parse(d)}catch{continue}if(j.error){const code=j.error.code||j.error.status||'';const raw=j.error.metadata?.raw||'';const msg=(code?code+' ':'')+(j.error.message||'Stream error')+(raw?': '+raw:'');const err=new Error(msg.slice(0,220));if(code)err.status=+code;throw err}const ch=j.choices?.[0];const dl=ch?.delta||{};const th=dl.reasoning_content||dl.reasoning;if(th)onThink&&onThink(th);if(dl.content){out+=dl.content;onDelta&&onDelta(out)}if(!out&&ch?.finish_reason==='error'){const err=new Error('502 Provider stream error');err.status=502;throw err}}
  }
  const ms=performance.now()-t0;S.usage.lat+=ms;S.usage.latN++;S.usage.tout+=Math.round(out.length/4);save();
  return {text:out,model,pname:p.name}}
-async function llmOnce(tier,system,user,signal){try{return (await llm({tier,system,messages:[{role:'user',content:user}],signal,maxTokens:600})).text}catch(e){if(e.name==='AbortError')throw e;log('Planner fallback: '+e.message,'w');return ''}}
+async function llmOnce(tier,system,user,signal){try{return (await llm({tier,system,messages:[{role:'user',content:user}],signal,maxTokens:600,maxFallbacks:4,noRetry:true})).text}catch(e){if(e.name==='AbortError')throw e;log('Planner fallback: '+e.message,'w');return ''}}
 
 /* ============ SEARCH PIPELINE ============ */
 const FRESH=/(latest|today|tonight|now|current|currently|recent|news|breaking|update|this (week|month|year)|yesterday|price|rate|score|result|weather|stock|live|released?|launch|election|2024|2025|2026|2027|আজ|আজকের|এখন|সর্বশেষ|বর্তমান|খবর|সংবাদ|দাম|মূল্য|দর|হালনাগাদ|নতুন|চলতি|গতকাল|ফলাফল|আবহাওয়া|২০২[৪-৯])/i;
@@ -711,10 +750,10 @@ const isOR=p=>/openrouter\.ai/i.test(p.base||'');
 function accessOf(status,msg){msg=String(msg||'');
  if(status===401||/user not found|invalid api key|incorrect api key|unauthori[sz]ed|invalid_api_key|authentication/i.test(msg))return 'auth';
  if(status===402||/insufficient|credit|balance|quota|billing|payment|negative/i.test(msg))return 'credit';
- if(status===429||/rate.?limit|too many requests/i.test(msg))return 'busy';
+ if(status===429||/rate.?limit|too many requests|temporarily rate-limited|quota exceeded|resource_exhausted/i.test(msg))return 'busy';
  if(status===403||status===404||/not found|does not exist|no access|not available|not allowed|permission|unsupported model|not supported|no endpoints|invalid model|not a valid model/i.test(msg))return 'noaccess';
  if(status===400&&/chat|completion|messages|endpoint/i.test(msg))return 'noaccess';
- if(status>=500||/timed out|overloaded|unavailable/i.test(msg))return 'down';
+ if(status>=500||/timed out|overloaded|unavailable|provider returned error|provider stream error/i.test(msg))return 'down';
  return 'unknown'}
 async function probeModel(p,model,signal){const b=trimBase(p.base);const t0=performance.now();let res;
  const tok=async(extra)=>xf(b+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',...authH(p)},body:JSON.stringify({model,messages:[{role:'user',content:'Hi'}],...extra})},25000,signal);
@@ -726,13 +765,16 @@ async function probeModel(p,model,signal){const b=trimBase(p.base);const t0=perf
   let t='';try{t=await res.text()}catch{}let m=t;try{const j=JSON.parse(t);m=j.error?.message||j.message||j.error||t}catch{}
   return {s:accessOf(res.status,m),err:`${res.status} ${String(typeof m==='string'?m:JSON.stringify(m)).slice(0,120)}`}
  }catch(e){if(e.name==='AbortError')throw e;return {s:/Timed out/.test(e.message)?'down':'unknown',err:e.message}}}
-// When a model fails while chatting, remember why and drop it if it can't be used
-function noteModelError(p,model,e){const m=String(e.message||'');const st=+(m.match(/^(\d{3})/)||[])[1]||0;const s=accessOf(st,m);
+// When a model fails while chatting, remember why, cool down busy models, and drop unusable ones
+function noteModelError(p,model,e){const m=String(e.message||'');const st=e.status||(+(m.match(/^(\d{3})/)||[])[1]||0);const s=accessOf(st,m);
  if(s==='auth'){p.status='bad';p.lastError='Key not valid — make a new key and add it again'}
+ if(s==='busy'){const cd=e.retryAfter?Math.min(120,Math.max(5,e.retryAfter))*1000:90000;busyUntil.set(modelKey(p,model),Date.now()+cd);p.access={...(p.access||{}),[model]:{s:'busy',err:m.slice(0,120),at:Date.now()}}}
+ if(s==='down'){busyUntil.set(modelKey(p,model),Date.now()+30000)}
  if(s==='noaccess'||s==='credit'){p.access={...(p.access||{}),[model]:{s,err:m.slice(0,120)}};p.models=(p.models||[]).filter(x=>x!==model);for(const t of ['ultra','fast','mini'])if(S.tiers[t]?.pid===p.id&&S.tiers[t].model===model)S.tiers[t]=null;autoAssign();updateModelBtn()}
  save()}
 function friendlyErr(m){m=String(m||'');if(/^401/.test(m)||/user not found/i.test(m))return 'Your API key is not valid (it was deleted, disabled or mistyped). Make a new key, then add it again in Settings → Connections.';
- if(/^402/.test(m)||/insufficient credit|balance/i.test(m))return 'This model needs credit on your account. Choose a free model or add credit.';return m}
+ if(/^402/.test(m)||/insufficient credit|balance/i.test(m))return 'This model needs credit on your account. Choose a free model or add credit.';
+ if(/^429\b/.test(m)||/rate.?limit|too many requests|temporarily rate-limited|quota exceeded|resource_exhausted/i.test(m))return 'The AI provider is temporarily rate-limited (429). Wait a few seconds and try again, or pick another model in Model Preferences.';return m}
 const REASONING=/(^|[-/:])(o1|o3|o4|r1|qwq)\b|reason|thinking|deepseek-r|-r1|magistral/i;
 const VOICE_GOOD=[[/gpt-4o(?!-mini)|gpt-4\.1(?!-nano)|gpt-5(?!-nano)/i,3],[/claude.*(sonnet|haiku)/i,3],[/gemini.*(flash|pro)/i,3],[/llama-?(3\.3|4)|llama.*70b/i,2],[/deepseek-(chat|v3)|qwen.*(72b|max|plus|3)|mistral-(large|medium|small)|grok|kimi|glm/i,2],[/mini|flash|turbo|haiku|instant|lite/i,1]];
 // Live Voice uses the best fast model among everything that works on your keys — not a fixed model
@@ -907,7 +949,7 @@ function upsertMemory(fact){const t=String(fact||'').trim().replace(/[।.]$/,''
  if(hit){hit.text=t;hit.t=Date.now();return 'updated'}
  S.memory.unshift({id:uid(),text:t,t:Date.now()});S.memory=S.memory.slice(0,200);return 'added'}
 async function autoMemory(text){if(S.settings.memOn===false||!resolveTier('fast')||!navigator.onLine||!text||text.length<12)return;
- try{const out=await llm({tier:'fast',maxTokens:200,system:'The text holds one or more user messages separated by ---. Extract durable facts the user states about themselves or their own work (name, role, city, studies, projects, tools, stable preferences). Output JSON only: {"facts":["..."]}. Return an empty list if nothing is stated. Never include health, religion, politics, money or sexual details, passwords, keys or numbers that identify a person. Keep each fact under 15 words, in the user\'s language.',messages:[{role:'user',content:text.slice(0,4000)}]});
+ try{const out=await llm({tier:'fast',maxTokens:200,maxFallbacks:2,noRetry:true,system:'The text holds one or more user messages separated by ---. Extract durable facts the user states about themselves or their own work (name, role, city, studies, projects, tools, stable preferences). Output JSON only: {"facts":["..."]}. Return an empty list if nothing is stated. Never include health, religion, politics, money or sexual details, passwords, keys or numbers that identify a person. Keep each fact under 15 words, in the user\'s language.',messages:[{role:'user',content:text.slice(0,4000)}]});
   const j=JSON.parse((out.text||'').match(/\{[\s\S]*\}/)?.[0]||'{}');let n=0;for(const f of (j.facts||[]).slice(0,5)){if(upsertMemory(f))n++}
   if(n){save();toast(`Memory updated (${n})`)}}catch(e){log('Memory update: '+e.message,'e')}}
 function captureMemory(text){const m=text.match(MEM_RE);if(!m)return;if(upsertMemory(m[1].trim())){save();toast('Saved to memory')}}
@@ -997,7 +1039,7 @@ const BN={
 'MS-@i keeps everything in this browser. Turn this on to also keep a copy in a file in your phone’s storage — chats, notes, skills, settings and API keys. The file updates by itself after every change. On a new phone, choose the same file to get everything back.':'MS-@i সব কিছু এই ব্রাউজারে রাখে। এটি চালু করলে ফোনের স্টোরেজে একটি ফাইলেও কপি থাকবে — চ্যাট, নোট, স্কিল, সেটিংস ও API কী। প্রতিটি পরিবর্তনের পর ফাইলটি নিজে আপডেট হয়। নতুন ফোনে একই ফাইল বাছলে সব ফিরে আসবে।',
 'This way of opening the file does not allow saving, so keys and chats are lost on refresh. Open MS-@i in Chrome from a web link, or use Settings → Save to a file on this phone.':'এভাবে খুললে সেভ করা যায় না, তাই রিফ্রেশ দিলে কী ও চ্যাট হারিয়ে যায়। Chrome-এ ওয়েব লিংক থেকে MS-@i খুলুন, অথবা সেটিংস → ফোনের একটি ফাইলে সেভ ব্যবহার করুন।',
 'Translating':'অনুবাদ হচ্ছে','Translated to English from the original.':'মূল লেখা থেকে ইংরেজিতে অনুবাদ করা।','Searching wider':'আরও বিস্তৃত সার্চ','Connect an AI first':'আগে একটি AI যুক্ত করুন','Live Voice uses the best fast model from your API keys.':'লাইভ ভয়েস আপনার API কী থেকে সবচেয়ে ভালো দ্রুত মডেল ব্যবহার করে।','No Bangla voice on this phone — install it in Google Text-to-speech':'এই ফোনে বাংলা কণ্ঠ নেই — Google Text-to-speech-এ ইনস্টল করুন','Read aloud is not available on this device':'এই ডিভাইসে পড়ে শোনানো যাচ্ছে না',
-'Your API key is not valid (it was deleted, disabled or mistyped). Make a new key, then add it again in Settings → Connections.':'আপনার API কী বৈধ নয় (মুছে ফেলা, বন্ধ করা বা ভুল লেখা)। নতুন কী বানিয়ে সেটিংস → সংযোগে আবার যোগ করুন।','This model needs credit on your account. Choose a free model or add credit.':'এই মডেলের জন্য অ্যাকাউন্টে ক্রেডিট লাগবে। ফ্রি মডেল বাছুন বা ক্রেডিট যোগ করুন।','Key not valid — make a new key and add it again':'কী বৈধ নয় — নতুন কী বানিয়ে আবার যোগ করুন','Could not read that curl command':'curl কমান্ডটি পড়া যায়নি','Put {q} where the search words go, or {url} where the page link goes, in the curl':'curl-এ সার্চের শব্দের জায়গায় {q} বা পাতার লিংকের জায়গায় {url} দিন','Making image...':'ছবি তৈরি হচ্ছে...','Memory updated':'মেমরি আপডেট হয়েছে','API key':'এপিআই কী','cURL command':'cURL কমান্ড','CURL COMMAND':'cURL কমান্ড','Reading the link...':'লিংক পড়া হচ্ছে...','Keys are still locked — enter your PIN to use them':'কী এখনো লক করা — ব্যবহার করতে পিন দিন','Saving to Downloads/MS-@i':'Downloads/MS-@i ফোল্ডারে সেভ হচ্ছে','INSTALL APP':'অ্যাপ ইনস্টল করুন','Install MS-@i App':'MS-@i অ্যাপ ইনস্টল করুন','Install to Home Screen':'হোম স্ক্রিনে যোগ করুন','MS-@i installed':'MS-@i ইনস্টল হয়েছে'};
+'Your API key is not valid (it was deleted, disabled or mistyped). Make a new key, then add it again in Settings → Connections.':'আপনার API কী বৈধ নয় (মুছে ফেলা, বন্ধ করা বা ভুল লেখা)। নতুন কী বানিয়ে সেটিংস → সংযোগে আবার যোগ করুন।','This model needs credit on your account. Choose a free model or add credit.':'এই মডেলের জন্য অ্যাকাউন্টে ক্রেডিট লাগবে। ফ্রি মডেল বাছুন বা ক্রেডিট যোগ করুন।','The AI provider is temporarily rate-limited (429). Wait a few seconds and try again, or pick another model in Model Preferences.':'AI প্রোভাইডারটি সাময়িকভাবে রেট-লিমিটেড (429)। কয়েক সেকেন্ড পর আবার চেষ্টা করুন, অথবা মডেল পছন্দ থেকে অন্য মডেল বাছুন।','Switching model (rate limited)...':'মডেল পরিবর্তন করা হচ্ছে (রেট লিমিট)...','Trying backup model...':'ব্যাকআপ মডেল চেষ্টা করা হচ্ছে...','Rate limited — retrying shortly...':'রেট লিমিট — একটু পর আবার চেষ্টা করা হচ্ছে...','Key not valid — make a new key and add it again':'কী বৈধ নয় — নতুন কী বানিয়ে আবার যোগ করুন','Could not read that curl command':'curl কমান্ডটি পড়া যায়নি','Put {q} where the search words go, or {url} where the page link goes, in the curl':'curl-এ সার্চের শব্দের জায়গায় {q} বা পাতার লিংকের জায়গায় {url} দিন','Making image...':'ছবি তৈরি হচ্ছে...','Memory updated':'মেমরি আপডেট হয়েছে','API key':'এপিআই কী','cURL command':'cURL কমান্ড','CURL COMMAND':'cURL কমান্ড','Reading the link...':'লিংক পড়া হচ্ছে...','Keys are still locked — enter your PIN to use them':'কী এখনো লক করা — ব্যবহার করতে পিন দিন','Saving to Downloads/MS-@i':'Downloads/MS-@i ফোল্ডারে সেভ হচ্ছে','INSTALL APP':'অ্যাপ ইনস্টল করুন','Install MS-@i App':'MS-@i অ্যাপ ইনস্টল করুন','Install to Home Screen':'হোম স্ক্রিনে যোগ করুন','MS-@i installed':'MS-@i ইনস্টল হয়েছে'};
 const bd=x=>String(x).replace(/\d/g,d=>'০১২৩৪৫৬৭৮৯'[d]);
 const BNP=[[/^Added (\d+) files? to your library$/,(m,n)=>`লাইব্রেরিতে ${bd(n)}টি ফাইল যোগ হয়েছে`],[/^(\d+) FILES · ([\d.]+) MB$/,(m,n,z)=>`${bd(n)}টি ফাইল · ${bd(z)} MB`],[/^(\d+)k characters · (.+)$/,(m,n,w)=>`${bd(n)} হাজার অক্ষর · ${w}`],[/^(\d+) things? to fix$/,(m,n)=>`${bd(n)}টি জিনিস ঠিক করতে হবে`],[/^Last brief (.+)$/,(m,w)=>`শেষ সংক্ষেপ ${w}`],[/^Existing: (.+)\. Leave empty to remove\.$/,(m,f)=>`আছে: ${f}। খালি রাখলে ফোল্ডার থেকে সরবে।`],[/^(.+) · part (\d+)$/,(m,n,k)=>`${n} · অংশ ${bd(k)}`],[/^≈ (\d+) min · (\d+) AI calls · (\d+) searches$/,(m,a,b,c)=>`≈ ${bd(a)} মিনিট · ${bd(b)}টি AI কল · ${bd(c)}টি সার্চ`],[/^(.+) · Free$/,(m,n)=>`${n} · ফ্রি`],[/^(\d+) of (\d+) models work$/,(m,a,b)=>`${bd(b)}টির মধ্যে ${bd(a)}টি মডেল চলে`],[/^· (\d+) of (\d+) models work$/,(m,a,b)=>`· ${bd(b)}টির মধ্যে ${bd(a)}টি মডেল চলে`],[/^Checking which models work · (\d+)\/(\d+)$/,(m,a,b)=>`কোন মডেল চলে দেখা হচ্ছে · ${bd(a)}/${bd(b)}`],[/^Checking models (\d+)\/(\d+)$/,(m,a,b)=>`মডেল পরীক্ষা · ${bd(a)}/${bd(b)}`],[/^No model works with this key \((\d+) listed\)(.*)$/,(m,n,r)=>`এই কী দিয়ে কোনো মডেল চলে না (তালিকায় ${bd(n)}টি)${r}`],[/^Last saved (.+)$/,(m,t)=>`শেষ সেভ ${t}`],[/^Saving to (.+)$/,(m,t)=>`${t}-এ সেভ হচ্ছে`],[/^On · (.+)$/,(m,t)=>`চালু · ${t}`],[/^(.+) connected · (\d+) of (\d+) models work$/,(m,n,a,b)=>`${n} যুক্ত হয়েছে · ${bd(b)}টির মধ্যে ${bd(a)}টি মডেল চলে`],
  [/^(\d+) sources?$/,(m,n)=>`${bd(n)}টি উৎস`],[/^Searching (\d+) queries$/,(m,n)=>`${bd(n)}টি সার্চ চলছে`],[/^Reading (\d+) (pages|sources)$/,(m,n,w)=>`${bd(n)}টি ${w==='pages'?'পাতা':'উৎস'} পড়া হচ্ছে`],
@@ -1145,7 +1187,7 @@ async function send(text,attachments,opt={}){
    lib.length?'When you use the user’s own files, cite them as [L1], [L2] right after the claim.':'',opt.brief?`This is the user’s daily brief. For each topic (${opt.brief.join(', ')}) write a short heading and 3 bullet points with the most important news of the last 24–48 hours, each with its date and citation. Skip topics with no recent news and say so.`:'',
    memoryText(),skillText(used,7000),STYLE[S.settings.style]||'',S.settings.system||''].filter(Boolean).join('\n');
   if(ctx)msgs[msgs.length-1].content=ctx+'\n\n---\nQuestion: '+msgs[msgs.length-1].content;
-  const r=await llm({tier:opt.tier||S.settings.tier,system,messages:msgs,signal:ctrl.signal,onDelta:t=>{am.status='';am.content=t;paint()},onThink:()=>{if(!am.content)status('Thinking...')}});
+  const r=await llm({tier:opt.tier||S.settings.tier,system,messages:msgs,signal:ctrl.signal,onDelta:t=>{am.status='';am.content=t;paint()},onThink:()=>{if(!am.content)status('Thinking...')},onStatus:s=>{if(!am.content)status(s)}});
   am.model=modelLabel(r.pname,r.model);if(!am.content.trim())am.content='_(No answer returned)_';else if(full.length)am.content=verifyCites(am.content,full);
  }catch(e){if(e.name==='AbortError'){am.error=am.content?'':'Stopped'}else{am.error=/Failed to fetch|NetworkError|Network/i.test(e.message)?'Network error — check your internet. Some APIs also block calls from a browser (CORS).':friendlyErr(e.message);log('Answer failed: '+e.message,'e')}}
  finally{am.streaming=false;am.status='';setBusy(null);save();if(cur()===c)renderThread();
