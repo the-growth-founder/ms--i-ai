@@ -695,7 +695,7 @@ async function checkAccess(p,onProg,signal,only){
   await Promise.all(Array.from({length:Math.min(3,cand.length||1)},worker));
   if(auth&&!okN&&!Object.values(acc).some(x=>x.s==='ok'))throw new Error('401 Key not valid — make a new key and add it again');
   for(const m of chat)if(!acc[m])acc[m]={s:'unknown'}}
- p.access=acc;p.checked=Date.now();const ok=chat.filter(m=>['ok','busy','listed'].includes(acc[m].s));p.models=ok;return {ok:ok.length,total:all.length}}
+ p.access=acc;p.checked=Date.now();const hasVerified=chat.some(m=>['ok','busy'].includes(acc[m]?.s));const ok=chat.filter(m=>['ok','busy'].includes(acc[m].s)||(isOR(p)&&hasVerified&&acc[m].s==='listed'));p.models=ok;return {ok:ok.length,total:all.length,sample:Object.values(acc).map(x=>x&&x.err).find(Boolean)}}
 // once a day, quietly re-check new or unavailable models (never re-tests the ones already known to work)
 async function recheckModels(){if(!navigator.onLine)return;for(const p of provs('model')){if(p.checked&&Date.now()-p.checked<864e5)continue;if(!p.access){p.checked=Date.now();continue}
  try{await checkAccess(p,null,null,true);for(const t of ['ultra','fast','mini'])if(S.tiers[t]?.pid===p.id&&!p.models.includes(S.tiers[t].model))S.tiers[t]=null;autoAssign();updateModelBtn();save();log(`Models re-checked: ${p.name} · ${p.models.length} available`)}catch(e){log(`Model re-check ${p.name}: ${e.message}`,'e')}}}
@@ -1401,10 +1401,11 @@ BIND.keys=pg=>{pg.querySelector('[data-add]').onclick=()=>addApi({onDone:()=>ren
 async function probeAuth(p){const keep=p.auth;for(const a of ['x-api-key','api-key']){try{await listModels({...p,auth:a});p.auth=a;return true}catch{}}p.auth=keep;return false}
 async function testProv(p,onProg){const t0=performance.now();try{
  if(p.type==='model'){
+  if(/^https?:\/\/api\.cohere\.(ai|com)\/?$/i.test(trimBase(p.base||''))){p.base='https://api.cohere.ai/compatibility/v1';p.format='openai'}
   try{await listModels(p)}catch(e){if(p.format==='openai'&&/40[13]|unauthori|invalid|not valid/i.test(e.message)&&await probeAuth(p)){}else if(p.probeV1&&!/\/v1$/.test(p.base)){try{await listModels({...p,base:p.base+'/v1'});p.base+='/v1'}catch{throw e}}else if(!(p.models||[]).length)throw e}
   delete p.probeV1;const r=await checkAccess(p,onProg);
   if(!r.ok){const cnt={};for(const a of Object.values(p.access||{}))cnt[a.s]=(cnt[a.s]||0)+1;const top=Object.entries(cnt).sort((a,b)=>b[1]-a[1])[0]?.[0];
-   throw new Error(`No model works with this key (${r.total} listed)`+({credit:' — your account needs credit',noaccess:' — this key has no access to them',down:' — the service is not answering, try again later',busy:' — the service is rate-limited right now, try again in a minute (the key is fine)'}[top]||''))}}
+   throw new Error(`No model works with this key (${r.total} listed)`+({credit:' — your account needs credit',noaccess:' — this key has no access to them',down:' — the service is not answering, try again later',busy:' — the service is rate-limited right now, try again in a minute (the key is fine)'}[top]||'')+(r.sample?` · last error: ${String(r.sample).slice(0,160)}`:''))}}
  else if(p.format==='curl'){if(p.type==='search'){const r=await searchOne(p,'Bangladesh',{type:'general'},3);if(!r.length)throw new Error('No results — check where {q} is in the curl')}else{const t=await readPage(p,'https://example.com');if(!t)throw new Error('Page reader returned nothing — check where {url} is in the curl')}}
  else if(p.type==='search'){const r=await searchOne(p,'Bangladesh',{type:'general'},3);if(!r.length)throw new Error('No results')}
  else if(p.type==='crawl'){const b=trimBase(p.base);let res;if(p.format==='custom'){const t=await readPage(p,'https://example.com');if(!t)throw new Error('Page reader returned nothing')}else if(p.format==='jina')res=await xf(`${b}/https://example.com`,{headers:p.key?{Authorization:'Bearer '+p.key}:{}},15000);else if(p.format==='firecrawl')res=await xf(b+'/scrape',{method:'POST',headers:{'content-type':'application/json',Authorization:'Bearer '+p.key},body:JSON.stringify({url:'https://example.com',formats:['markdown']})},20000);else res=await xf(`${b}/?api_key=${encodeURIComponent(p.key)}&url=${encodeURIComponent('https://example.com')}&render_js=false`,{},20000);if(res&&!res.ok)await okj(res)}
