@@ -9,7 +9,6 @@ if (fs.existsSync(pkgPath)) {
   // never fails with ETARGET (exit code 1) or TS/Vite major mismatch (exit code 2)
   const safeDeps = {
     '@fontsource/hind-siliguri': '^5.1.0',
-    '@fontsource/inter': '^5.1.0',
     '@tailwindcss/vite': '^4.1.0',
     '@vitejs/plugin-react': '^4.3.4',
     express: '^4.21.2',
