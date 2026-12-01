@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ms-ai-pwa-v6';
+const CACHE_NAME = 'ms-ai-pwa-v7';
 const APP_SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -41,26 +41,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first for Google Fonts
-  if (
-    url.hostname === 'fonts.googleapis.com' ||
-    url.hostname === 'fonts.gstatic.com'
-  ) {
-    event.respondWith(
-      caches.open('ms-ai-fonts-v1').then(async (cache) => {
-        const cached = await cache.match(request);
-        if (cached) return cached;
-        const response = await fetch(request);
-        if (response.ok) {
-          cache.put(request, response.clone());
-        }
-        return response;
-      })
-    );
-    return;
-  }
-
-  // Bypass service worker for all other cross-origin requests (direct AI APIs, GitHub Skills, Search)
+  // Bypass service worker for all cross-origin requests (direct AI APIs, GitHub Skills, Search)
   if (url.origin !== self.location.origin) {
     return;
   }

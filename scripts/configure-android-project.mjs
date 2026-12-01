@@ -85,12 +85,11 @@ if (fs.existsSync(appGradlePath)) {
     );
   }
 
-  // Add native Android dependencies (WebViewAssetLoader, OkHttp, Biometric, ML Kit OCR, KTX)
+  // Add native Android dependencies (WebViewAssetLoader, OkHttp, Biometric, KTX — zero Google Ads/Analytics/ML Kit telemetry)
   const nativeDeps = [
     '    implementation "androidx.webkit:webkit:1.12.1"',
     '    implementation "com.squareup.okhttp3:okhttp:4.12.0"',
     '    implementation "androidx.biometric:biometric:1.1.0"',
-    '    implementation "com.google.mlkit:text-recognition:16.0.1"',
     '    implementation "androidx.core:core-ktx:1.15.0"',
     '    implementation "androidx.activity:activity-ktx:1.9.3"',
     '    implementation "androidx.appcompat:appcompat:1.7.0"',
@@ -196,6 +195,10 @@ if (fs.existsSync(manifestPath)) {
     );
   }
 
+  if (!xml.includes('xmlns:tools=')) {
+    xml = xml.replace('<manifest', '<manifest xmlns:tools="http://schemas.android.com/tools"');
+  }
+
   const perms = [
     'android.permission.INTERNET',
     'android.permission.ACCESS_NETWORK_STATE',
@@ -217,6 +220,14 @@ if (fs.existsSync(manifestPath)) {
 
   if (missingPerms) {
     xml = xml.replace('<application', `${missingPerms}\n    <application`);
+  }
+
+  // Explicitly block any transitive Google Ads AD_ID permission
+  if (!xml.includes('com.google.android.gms.permission.AD_ID')) {
+    xml = xml.replace(
+      '<application',
+      '    <uses-permission android:name="com.google.android.gms.permission.AD_ID" tools:node="remove" />\n    <application'
+    );
   }
 
   // Android 11+ package visibility queries for TextToSpeech & SpeechRecognizer
@@ -245,6 +256,12 @@ if (fs.existsSync(manifestPath)) {
   } else if (!xml.includes('BootReceiver')) {
     const bootComp = `        <receiver\n            android:name=".BootReceiver"\n            android:exported="true">\n            <intent-filter>\n                <action android:name="android.intent.action.BOOT_COMPLETED" />\n                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />\n                <action android:name="android.intent.action.QUICKBOOT_POWERON" />\n            </intent-filter>\n        </receiver>\n    </application>`;
     xml = xml.replace('</application>', bootComp);
+  }
+
+  // Explicitly disable any Google Analytics / Ad ID collection meta-data
+  if (!xml.includes('google_analytics_adid_collection_enabled')) {
+    const privacyMeta = `        <meta-data\n            android:name="google_analytics_adid_collection_enabled"\n            android:value="false" />\n        <meta-data\n            android:name="firebase_analytics_collection_deactivated"\n            android:value="true" />\n    </application>`;
+    xml = xml.replace('</application>', privacyMeta);
   }
 
   fs.writeFileSync(manifestPath, xml, 'utf8');

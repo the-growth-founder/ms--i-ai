@@ -8,7 +8,6 @@ import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.os.Build
 import android.os.Bundle
@@ -33,9 +32,6 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -188,7 +184,6 @@ class MSNativeBridge(
             "biometricSave",
             "biometricUnlock",
             "dailyBrief",
-            "ocr",
             "saveState",
             "loadState"
         ).forEach { list.put(it) }
@@ -215,7 +210,6 @@ class MSNativeBridge(
                     "biometricSave" -> handleBiometricSave(id, args)
                     "biometricUnlock" -> handleBiometricUnlock(id)
                     "dailyBrief" -> handleDailyBrief(id, args)
-                    "ocr" -> handleOcr(id, args)
                     "saveState" -> handleSaveState(id, args)
                     "loadState" -> handleLoadState(id)
                     else -> rejectJs(id, "Unsupported native method: $method")
@@ -1056,33 +1050,7 @@ class MSNativeBridge(
         resolveJs(id, JSONObject().put("scheduled", true).put("time", time).toString())
     }
 
-    // ==================== 12. OCR (ML Kit Text Recognition) ====================
-
-    private fun handleOcr(id: String, args: JSONObject) {
-        val dataUrl = args.optString("image", "")
-        if (dataUrl.isBlank()) {
-            rejectJs(id, "No image provided")
-            return
-        }
-        val b64 = if (dataUrl.contains(",")) dataUrl.substringAfter(",") else dataUrl
-        val bytes = Base64.decode(b64, Base64.DEFAULT)
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        if (bitmap == null) {
-            rejectJs(id, "Could not decode image")
-            return
-        }
-
-        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-        recognizer.process(InputImage.fromBitmap(bitmap, 0))
-            .addOnSuccessListener { visionText ->
-                resolveJs(id, JSONObject().put("text", visionText.text).toString())
-            }
-            .addOnFailureListener { e ->
-                rejectJs(id, e.message ?: "OCR failed")
-            }
-    }
-
-    // ==================== 13. NATIVE PERSISTENT STATE (filesDir Atomic Backup) ====================
+    // ==================== 12. NATIVE PERSISTENT STATE (filesDir Atomic Backup) ====================
 
     private val stateFileLock = Any()
 
