@@ -124,7 +124,7 @@ const KNOWN=[
  [/^[a-f0-9]{40}$/,{type:'search',format:'serper',base:'https://google.serper.dev',name:'Serper'}],
  [/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,{type:'search',format:'exa',base:'https://api.exa.ai',name:'Exa'}],
  [/^[a-f0-9]{64}$/,{type:'model',format:'openai',base:'https://api.together.xyz/v1',name:'Together'}]];
-const PICK=[{type:'search',format:'serper',base:'https://google.serper.dev',name:'Serper'},{type:'search',format:'exa',base:'https://api.exa.ai',name:'Exa'},{type:'search',format:'youcom',base:'https://ydc-index.io/v1',name:'You.com'},{type:'search',format:'brave',base:'https://api.search.brave.com/res/v1',name:'Brave'},{type:'search',format:'tavily',base:'https://api.tavily.com',name:'Tavily'},{type:'crawl',format:'scrapingbee',base:'https://app.scrapingbee.com/api/v1',name:'ScrapingBee'},{type:'model',format:'openai',base:'https://api.mistral.ai/v1',name:'Mistral'},{type:'model',format:'openai',base:'https://api.together.xyz/v1',name:'Together'},{type:'model',format:'openai',base:'https://api.deepseek.com/v1',name:'DeepSeek'}];
+const PICK=[{type:'search',format:'serper',base:'https://google.serper.dev',name:'Serper'},{type:'search',format:'exa',base:'https://api.exa.ai',name:'Exa'},{type:'search',format:'youcom',base:'https://ydc-index.io/v1',name:'You.com'},{type:'search',format:'brave',base:'https://api.search.brave.com/res/v1',name:'Brave'},{type:'search',format:'tavily',base:'https://api.tavily.com',name:'Tavily'},{type:'crawl',format:'scrapingbee',base:'https://app.scrapingbee.com/api/v1',name:'ScrapingBee'},{type:'model',format:'openai',base:'https://api.mistral.ai/v1',name:'Mistral'},{type:'model',format:'openai',base:'https://api.together.xyz/v1',name:'Together'},{type:'model',format:'openai',base:'https://api.deepseek.com/v1',name:'DeepSeek'},{type:'model',format:'openai',base:'https://api.cohere.ai/compatibility/v1',name:'Cohere'},{type:'model',format:'openai',base:'https://api.groq.com/openai/v1',name:'Groq'}];
 const HOSTS=[[/anthropic\.com/,'model','anthropic'],[/generativelanguage/,'model','gemini'],[/tavily/,'search','tavily'],[/serper\.dev/,'search','serper'],[/exa\.ai/,'search','exa'],[/search\.brave\.com/,'search','brave'],[/ydc-index|you\.com/,'search','youcom'],[/r\.jina\.ai/,'crawl','jina'],[/firecrawl/,'crawl','firecrawl'],[/scrapingbee/,'crawl','scrapingbee']];
 function detectApi(key,base){key=(key||'').trim();base=trimBase((base||'').trim());
  if(base){if(!/^https?:\/\//i.test(base))base='https://'+base;const host=dom(base)||base;
@@ -150,13 +150,14 @@ function tierOrder(t,opt={}){const o=[],seen=new Set(),add=r=>{if(!r||!r.p||!r.m
    if(p.status==='bad'&&/not valid/i.test(p.lastError||''))continue;
    for(const m of p.models||[]){if(NOT_CHAT.test(m))continue;const a=p.access?.[m];if(a&&['noaccess','credit','auth'].includes(a.s))continue;
     if(seen.has(modelKey(p,m)))continue;
+    const freeScore=p.free?.length&&!p.free.includes(m)?1:0;
     const otherP=primPid&&p.id!==primPid?0:1;
     const orAuto=isOR(p)&&m==='openrouter/free'?0:1;
     const okScore=a?.s==='ok'?0:a?.s==='listed'?1:2;
     const reasScore=wantFast&&REASONING.test(m)?1:0;
     const coolScore=isCooled(p,m)?1:0;
     const vendor=m.includes('/')?m.split('/')[0].toLowerCase():p.id;
-    pool.push({p,model:m,vendor,key:coolScore*100+otherP*20+orAuto*10+reasScore*5+okScore*2+(a?.ms||3000)/1e5})}}
+    pool.push({p,model:m,vendor,key:coolScore*100+freeScore*30+otherP*20+orAuto*10+reasScore*5+okScore*2+(a?.ms||3000)/1e5})}}
   pool.sort((a,b)=>a.key-b.key);
   const usedVendors=new Set(o.map(r=>r.model.includes('/')?r.model.split('/')[0].toLowerCase():r.p.id));
   const picked=[];
@@ -166,7 +167,7 @@ function tierOrder(t,opt={}){const o=[],seen=new Set(),add=r=>{if(!r||!r.p||!r.m
  if(o.length>1){const fresh=o.filter(r=>!isCooled(r.p,r.model)),cooled=o.filter(r=>isCooled(r.p,r.model));if(fresh.length)return [...fresh,...cooled]}
  return o}
 const resolveTier=t=>tierOrder(t||'ultra')[0]||null;
-function autoAssign(){const acc=m=>S.providers.find(p=>p.id===m.pid)?.access?.[m.model];const bad=m=>{const s=acc(m)?.s;return s==='down'||s==='busy'?1:0};const ms=allModels().sort((a,b)=>((acc(a)?.s==='ok'?0:1)-(acc(b)?.s==='ok'?0:1))||(bad(a)-bad(b))||((acc(a)?.ms||9e3)-(acc(b)?.ms||9e3)));if(!ms.length)return;const small=/mini|flash-lite|nano|haiku|small|8b|7b|lite|tiny/i,fast=/flash|turbo|fast|haiku|sonnet|instant|4o-mini|gpt-4\.1-mini|air/i,strong=/opus|pro|ultra|gpt-5|gpt-4\.1|o3|o1|reason|r1|large|405b|70b|sonnet|4o/i;
+function autoAssign(){const acc=m=>S.providers.find(p=>p.id===m.pid)?.access?.[m.model];const bad=m=>{const s=acc(m)?.s;return s==='down'||s==='busy'?1:0};const fr=m=>!!S.providers.find(p=>p.id===m.pid)?.free?.includes(m.model);const ms=allModels().sort((a,b)=>((fr(a)?0:1)-(fr(b)?0:1))||((acc(a)?.s==='ok'?0:1)-(acc(b)?.s==='ok'?0:1))||(bad(a)-bad(b))||((acc(a)?.ms||9e3)-(acc(b)?.ms||9e3)));if(!ms.length)return;const small=/mini|flash-lite|nano|haiku|small|8b|7b|lite|tiny/i,fast=/flash|turbo|fast|haiku|sonnet|instant|4o-mini|gpt-4\.1-mini|air/i,strong=/opus|pro|ultra|gpt-5|gpt-4\.1|o3|o1|reason|r1|large|405b|70b|sonnet|4o/i;
  const filt=ms.filter(m=>!/embed|tts|whisper|dall|image|audio|moderation|realtime|transcribe|search|guard/i.test(m.model));const L=filt.length?filt:ms;
  const pick=re=>L.find(m=>re.test(m.model));
  if(!S.tiers.ultra)S.tiers.ultra=pick(strong)||L[0];const NR=L.filter(m=>!REASONING.test(m.model));const pk=re=>NR.find(m=>re.test(m.model));if(!S.tiers.fast)S.tiers.fast=pk(fast)||pk(small)||NR[0]||L[0];if(!S.tiers.mini)S.tiers.mini=pk(small)||S.tiers.fast||NR[0]||L[0];
@@ -681,24 +682,33 @@ async function orCredit(p,signal){const h={Authorization:'Bearer '+p.key};
 async function probeSafe(p,m,signal){for(let t=0;t<3;t++){const r=await probeModel(p,m,signal);if(r.s!=='busy')return r;await wait(4000*(t+1))}return {s:'busy'}}
 // OpenRouter: list from /models (free only when there is no credit) and test just the few in use — no wasted daily quota.
 // Other providers: test each listed model (a few at a time, slowing down when the provider says "too many requests").
+// Light check: take the provider's model list and mark the free ones. No test request per model.
+// A model that fails later during a real chat is removed by noteModelError.
+async function quickAccess(p){const all=[...new Set(p.allModels?.length?p.allModels:(p.models||[]))];
+ try{const m=await listModels(p);if(m.length)all.splice(0,all.length,...new Set([...m,...all]))}catch(e){if(!all.length)throw e}
+ const free=new Set([...(p.free||[]),...all.filter(m=>/:free$/.test(m))]);p.free=[...free];p.allModels=all;
+ p.access={};for(const m of all)p.access[m]={s:'listed',free:free.has(m)};p.models=all;p.checked=Date.now();return {ok:all.length>0,total:all.length,n:all.length}}
 async function checkAccess(p,onProg,signal,only){
  let all=p.allModels&&p.allModels.length?p.allModels:(p.models||[]);try{const m=await listModels(p);if(m.length)all=m}catch(e){if(!all.length)throw e}
- all=[...new Set(all)];p.allModels=all;const chat=all.filter(m=>!NOT_CHAT.test(m));const acc={...(only?p.access||{}:{})};
+ all=[...new Set(all)];p.allModels=all;const chat=all;const acc={...(only?p.access||{}:{})};
  if(isOR(p)){const credit=await orCredit(p,signal);p.credit=credit;
   const free=new Set([...(p.free||[]),...chat.filter(m=>/:free$/.test(m))]);
   for(const m of chat)if(!only||!acc[m])acc[m]=credit===false&&!free.has(m)?{s:'credit'}:{s:'listed'};
   const usable=chat.filter(m=>acc[m].s!=='credit');
-  const pick=[...new Set([...['ultra','fast','mini'].map(t=>S.tiers[t]?.pid===p.id?S.tiers[t].model:null).filter(Boolean),...usable.filter(m=>!REASONING.test(m)).slice(0,2)])].filter(m=>usable.includes(m)).slice(0,3);
-  let d=0;onProg&&onProg(0,pick.length);for(const m of pick){acc[m]=await probeSafe(p,m,signal);onProg&&onProg(++d,pick.length);if(acc[m].s==='auth')throw new Error('401 Key not valid — make a new key and add it again')}}
+  const pick=usable.filter(m=>!only||!acc[m]||['down','unknown','busy'].includes(acc[m].s));
+  let d=0,auth=0;const q=[...pick];onProg&&onProg(0,pick.length);
+  const worker=async()=>{while(q.length){if(signal?.aborted)throw new DOMException('Stopped','AbortError');const m=q.shift();acc[m]=await probeSafe(p,m,signal);if(acc[m].s==='auth')auth++;onProg&&onProg(++d,pick.length);if(auth>=3&&!Object.values(acc).some(x=>x.s==='ok'))q.length=0}};
+  await Promise.all(Array.from({length:Math.min(3,pick.length||1)},worker));
+  if(auth&&!Object.values(acc).some(x=>x.s==='ok'))throw new Error('401 Key not valid — make a new key and add it again')}
  else{const cand=only?chat.filter(m=>!acc[m]||['down','unknown','busy'].includes(acc[m].s)):chat;let done=0,auth=0,okN=0;const q=[...cand];onProg&&onProg(0,cand.length);
   const worker=async()=>{while(q.length){if(signal?.aborted)throw new DOMException('Stopped','AbortError');const m=q.shift();const r=await probeSafe(p,m,signal);acc[m]=r;if(r.s==='auth')auth++;if(r.s==='ok')okN++;done++;onProg&&onProg(done,cand.length);if(auth>=3&&!okN)q.length=0}};
   await Promise.all(Array.from({length:Math.min(3,cand.length||1)},worker));
   if(auth&&!okN&&!Object.values(acc).some(x=>x.s==='ok'))throw new Error('401 Key not valid — make a new key and add it again');
   for(const m of chat)if(!acc[m])acc[m]={s:'unknown'}}
- p.access=acc;p.checked=Date.now();const hasVerified=chat.some(m=>['ok','busy'].includes(acc[m]?.s));const ok=chat.filter(m=>['ok','busy'].includes(acc[m].s)||(isOR(p)&&hasVerified&&acc[m].s==='listed'));p.models=ok;return {ok:ok.length,total:all.length,sample:Object.values(acc).map(x=>x&&x.err).find(Boolean)}}
+ p.access=acc;p.checked=Date.now();const ok=chat.filter(m=>['ok','busy'].includes(acc[m].s));p.models=ok;return {ok:ok.length,total:all.length,sample:Object.values(acc).map(x=>x&&x.err).find(Boolean)}}
 // once a day, quietly re-check new or unavailable models (never re-tests the ones already known to work)
 async function recheckModels(){if(!navigator.onLine)return;for(const p of provs('model')){if(p.checked&&Date.now()-p.checked<864e5)continue;if(!p.access){p.checked=Date.now();continue}
- try{await checkAccess(p,null,null,true);for(const t of ['ultra','fast','mini'])if(S.tiers[t]?.pid===p.id&&!p.models.includes(S.tiers[t].model))S.tiers[t]=null;autoAssign();updateModelBtn();save();log(`Models re-checked: ${p.name} · ${p.models.length} available`)}catch(e){log(`Model re-check ${p.name}: ${e.message}`,'e')}}}
+ try{await quickAccess(p);for(const t of ['ultra','fast','mini'])if(S.tiers[t]?.pid===p.id&&!p.models.includes(S.tiers[t].model))S.tiers[t]=null;autoAssign();updateModelBtn();save();log(`Models re-checked: ${p.name} · ${p.models.length} available`)}catch(e){log(`Model re-check ${p.name}: ${e.message}`,'e')}}}
 
 /* ============ answer check: is each number really in the cited source? ============ */
 const BN2EN=s=>String(s).replace(/[০-৯]/g,d=>'০১২৩৪৫৬৭৮৯'.indexOf(d));
@@ -1401,11 +1411,11 @@ BIND.keys=pg=>{pg.querySelector('[data-add]').onclick=()=>addApi({onDone:()=>ren
 async function probeAuth(p){const keep=p.auth;for(const a of ['x-api-key','api-key']){try{await listModels({...p,auth:a});p.auth=a;return true}catch{}}p.auth=keep;return false}
 async function testProv(p,onProg){const t0=performance.now();try{
  if(p.type==='model'){
-  if(/^https?:\/\/api\.cohere\.(ai|com)\/?$/i.test(trimBase(p.base||''))){p.base='https://api.cohere.ai/compatibility/v1';p.format='openai'}
+  if(/^https?:\/\/api\.cohere\.(ai|com)(\/|$)/i.test(trimBase(p.base||''))&&!/\/compatibility\//i.test(p.base)){p.base='https://api.cohere.ai/compatibility/v1';p.format='openai'}
   try{await listModels(p)}catch(e){if(p.format==='openai'&&/40[13]|unauthori|invalid|not valid/i.test(e.message)&&await probeAuth(p)){}else if(p.probeV1&&!/\/v1$/.test(p.base)){try{await listModels({...p,base:p.base+'/v1'});p.base+='/v1'}catch{throw e}}else if(!(p.models||[]).length)throw e}
-  delete p.probeV1;const r=await checkAccess(p,onProg);
+  delete p.probeV1;const r=await quickAccess(p);
   if(!r.ok){const cnt={};for(const a of Object.values(p.access||{}))cnt[a.s]=(cnt[a.s]||0)+1;const top=Object.entries(cnt).sort((a,b)=>b[1]-a[1])[0]?.[0];
-   throw new Error(`No model works with this key (${r.total} listed)`+({credit:' — your account needs credit',noaccess:' — this key has no access to them',down:' — the service is not answering, try again later',busy:' — the service is rate-limited right now, try again in a minute (the key is fine)'}[top]||'')+(r.sample?` · last error: ${String(r.sample).slice(0,160)}`:''))}}
+   throw new Error(`No model works with this key (${r.total} listed)`+({credit:' — your account needs credit',noaccess:' — this key has no access to them',down:' — the service is not answering, try again later',busy:' — the service is rate-limited right now, try again in a minute (the key is fine)'}[top]||'')+(r.sample?` · last error: ${String(r.sample).slice(0,160)}`:'')+(/^(404|405)/.test(String(r.sample||''))?' · the Base URL path looks wrong, check it':''))}}
  else if(p.format==='curl'){if(p.type==='search'){const r=await searchOne(p,'Bangladesh',{type:'general'},3);if(!r.length)throw new Error('No results — check where {q} is in the curl')}else{const t=await readPage(p,'https://example.com');if(!t)throw new Error('Page reader returned nothing — check where {url} is in the curl')}}
  else if(p.type==='search'){const r=await searchOne(p,'Bangladesh',{type:'general'},3);if(!r.length)throw new Error('No results')}
  else if(p.type==='crawl'){const b=trimBase(p.base);let res;if(p.format==='custom'){const t=await readPage(p,'https://example.com');if(!t)throw new Error('Page reader returned nothing')}else if(p.format==='jina')res=await xf(`${b}/https://example.com`,{headers:p.key?{Authorization:'Bearer '+p.key}:{}},15000);else if(p.format==='firecrawl')res=await xf(b+'/scrape',{method:'POST',headers:{'content-type':'application/json',Authorization:'Bearer '+p.key},body:JSON.stringify({url:'https://example.com',formats:['markdown']})},20000);else res=await xf(`${b}/?api_key=${encodeURIComponent(p.key)}&url=${encodeURIComponent('https://example.com')}&render_js=false`,{},20000);if(res&&!res.ok)await okj(res)}
