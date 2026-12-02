@@ -57,8 +57,10 @@ const idb=(()=>{let dbp=null;const open=()=>dbp||(dbp=new Promise((res,rej)=>{tr
 let saveT,useIDB=true,booted=false,pendingSave=false;
 const save=()=>{if(!booted){pendingSave=true;return}clearTimeout(saveT);saveT=setTimeout(flushSave,150)};
 const stateSize=()=>JSON.stringify(S).length*2;
-const log=(m,lvl='i')=>{S.logs.unshift({t:Date.now(),l:lvl,m:String(m).slice(0,400)});S.logs.length=Math.min(S.logs.length,300);if(lvl==='e')S.usage.err++;save()};
-function applyTheme(){const t=S.settings.theme==='system'?(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):S.settings.theme;document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t==='light'?'only light':'dark';document.querySelector('meta[name=color-scheme]').content=t==='light'?'only light':'dark';document.documentElement.style.setProperty('--k',textScale());document.querySelector('meta[name=theme-color]').content=t==='light'?'#f7f7f8':'#161617'}
+const LOG_REDACT=[/sk-[A-Za-z0-9_-]{16,}/g,/AIza[0-9A-Za-z_-]{20,}/g,/[0-9a-fA-F]{25,}/g,/[A-Za-z0-9+\/_-]{25,}={0,2}/g];
+const logClean=m=>LOG_REDACT.reduce((t,re)=>t.replace(re,'[redacted]'),String(m)).slice(0,160);
+const log=(m,lvl='i')=>{S.logs.unshift({t:Date.now(),l:lvl,m:logClean(m)});S.logs.length=Math.min(S.logs.length,300);if(lvl==='e')S.usage.err++;save()};
+function applyTheme(){const t=S.settings.theme==='system'?(matchMedia('(prefers-color-scheme: light)').matches&&!matchMedia('(prefers-color-scheme: no-preference)').matches?'light':'dark'):S.settings.theme;document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t==='light'?'only light':'dark';document.querySelector('meta[name=color-scheme]').content=t==='light'?'only light':'dark';document.documentElement.style.setProperty('--k',textScale());document.querySelector('meta[name=theme-color]').content=t==='light'?'#f7f7f8':'#161617'}
 applyTheme();
 
 /* ============ UI primitives ============ */
@@ -135,46 +137,39 @@ function detectApi(key,base){key=(key||'').trim();base=trimBase((base||'').trim(
  for(const [re,c] of KNOWN)if(re.test(key))return {...c};
  return null}
 const allModels=()=>provs('model').flatMap(p=>(p.models||[]).map(m=>({pid:p.id,model:m,label:`${m}`,pname:p.name})));
+const TIER_KEYS=['ultra','fast','mini'];
 const busyUntil=new Map();
 const modelKey=(p,m)=>`${p.id}:${m}`;
 const isCooled=(p,m)=>(busyUntil.get(modelKey(p,m))||0)>Date.now();
 const isBusyErr=e=>{if(!e)return false;const m=String(e.message||'');return e.status===429||/^429\b/.test(m)||/rate.?limit|too many requests|temporarily rate-limited|quota exceeded|resource_exhausted/i.test(m)};
 const waitAbort=(ms,sig)=>new Promise((res,rej)=>{if(sig?.aborted)return rej(new DOMException('Stopped','AbortError'));const t=setTimeout(()=>{sig?.removeEventListener('abort',on);res()},ms);const on=()=>{clearTimeout(t);rej(new DOMException('Stopped','AbortError'))};sig?.addEventListener('abort',on,{once:true})});
-const tierRef=t=>{const x=S.tiers[t];const p=x&&S.providers.find(p=>p.id===x.pid&&p.type==='model'&&p.enabled!==false);return p?{p,model:x.model}:null};
-function tierOrder(t,opt={}){const o=[],seen=new Set(),add=r=>{if(!r||!r.p||!r.model)return;const k=modelKey(r.p,r.model);if(!seen.has(k)){seen.add(k);o.push(r)}};
- for(const k of [t,'ultra','fast','mini'])add(tierRef(k));
- if(!o.length){const p=provs('model').find(p=>p.models?.length);if(p)add({p,model:p.models[0]})}
- if(opt.expand){const lim=opt.limit??8,primPid=o[0]?.p?.id,wantFast=t==='fast'||t==='mini';
-  const pool=[];
-  for(const p of provs('model')){
-   if(p.status==='bad'&&/not valid/i.test(p.lastError||''))continue;
-   for(const m of p.models||[]){if(NOT_CHAT.test(m))continue;const a=p.access?.[m];if(a&&['noaccess','credit','auth'].includes(a.s))continue;
-    if(seen.has(modelKey(p,m)))continue;
-    const freeScore=p.free?.length&&!p.free.includes(m)?1:0;
-    const otherP=primPid&&p.id!==primPid?0:1;
-    const orAuto=isOR(p)&&m==='openrouter/free'?0:1;
-    const okScore=a?.s==='ok'?0:a?.s==='listed'?1:2;
-    const reasScore=wantFast&&REASONING.test(m)?1:0;
-    const coolScore=isCooled(p,m)?1:0;
-    const vendor=m.includes('/')?m.split('/')[0].toLowerCase():p.id;
-    pool.push({p,model:m,vendor,key:coolScore*100+freeScore*30+otherP*20+orAuto*10+reasScore*5+okScore*2+(a?.ms||3000)/1e5})}}
-  pool.sort((a,b)=>a.key-b.key);
-  const usedVendors=new Set(o.map(r=>r.model.includes('/')?r.model.split('/')[0].toLowerCase():r.p.id));
-  const picked=[];
-  for(const x of pool){if(picked.length>=lim)break;if(!usedVendors.has(x.vendor)){usedVendors.add(x.vendor);picked.push(x)}}
-  for(const x of pool){if(picked.length>=lim)break;if(!picked.includes(x))picked.push(x)}
-  for(const x of picked)add({p:x.p,model:x.model})}
+const modelOk=(pid,model)=>{const p=S.providers.find(x=>x.id===pid&&x.type==='model'&&x.enabled!==false);return p&&(p.models||[]).includes(model)?p:null};
+// Per-tier ordered fallback lists: S.tierList[t] = [{pid,model},...] in the user's order. S.tiers[t] mirrors the first entry.
+function pruneTierLists(){
+ if(!S.tierList){S.tierList={ultra:[],fast:[],mini:[]};for(const t of TIER_KEYS)if(S.tiers?.[t])S.tierList[t]=[{pid:S.tiers[t].pid,model:S.tiers[t].model}]}
+ for(const t of TIER_KEYS){const seen=new Set();S.tierList[t]=(S.tierList[t]||[]).filter(e=>{const k=e.pid+'|'+e.model;if(seen.has(k)||!modelOk(e.pid,e.model))return false;seen.add(k);return true});const f=S.tierList[t][0];S.tiers[t]=f?{pid:f.pid,model:f.model}:null}
+}
+const tierRef=t=>{const e=(S.tierList?.[t]||[]).find(x=>modelOk(x.pid,x.model));return e?{p:modelOk(e.pid,e.model),model:e.model}:null};
+// Order = the user's list for this tier, as saved (temporarily cooled-down 429 models move behind fresh ones).
+function tierOrder(t){const o=[],seen=new Set();const add=(pid,model)=>{const p=modelOk(pid,model);if(!p)return;const k=p.id+'|'+model;if(!seen.has(k)){seen.add(k);o.push({p,model})}};
+ for(const e of S.tierList?.[t]||[])add(e.pid,e.model);
+ if(!o.length)for(const k of ({fast:['fast','mini','ultra'],mini:['mini','fast','ultra'],ultra:['ultra','fast','mini']}[t]||[]))for(const e of S.tierList?.[k]||[])add(e.pid,e.model);
+ if(!o.length){const p=provs('model').find(p=>p.models?.length);if(p)o.push({p,model:p.models[0]})}
  if(o.length>1){const fresh=o.filter(r=>!isCooled(r.p,r.model)),cooled=o.filter(r=>isCooled(r.p,r.model));if(fresh.length)return [...fresh,...cooled]}
  return o}
 const resolveTier=t=>tierOrder(t||'ultra')[0]||null;
-function autoAssign(){const acc=m=>S.providers.find(p=>p.id===m.pid)?.access?.[m.model];const bad=m=>{const s=acc(m)?.s;return s==='down'||s==='busy'?1:0};const fr=m=>!!S.providers.find(p=>p.id===m.pid)?.free?.includes(m.model);const ms=allModels().sort((a,b)=>((fr(a)?0:1)-(fr(b)?0:1))||((acc(a)?.s==='ok'?0:1)-(acc(b)?.s==='ok'?0:1))||(bad(a)-bad(b))||((acc(a)?.ms||9e3)-(acc(b)?.ms||9e3)));if(!ms.length)return;const small=/mini|flash-lite|nano|haiku|small|8b|7b|lite|tiny/i,fast=/flash|turbo|fast|haiku|sonnet|instant|4o-mini|gpt-4\.1-mini|air/i,strong=/opus|pro|ultra|gpt-5|gpt-4\.1|o3|o1|reason|r1|large|405b|70b|sonnet|4o/i;
+// Auto-assign: fills only empty tier lists. Ultra takes only ultra-tier models (no fallback to other tiers).
+function autoAssign(){pruneTierLists();
+ const acc=m=>S.providers.find(p=>p.id===m.pid)?.access?.[m.model];const bad=m=>{const s=acc(m)?.s;return s==='down'||s==='busy'?1:0};
+ const ms=allModels().sort((a,b)=>((acc(a)?.s==='ok'?0:1)-(acc(b)?.s==='ok'?0:1))||(bad(a)-bad(b))||((acc(a)?.ms||9e3)-(acc(b)?.ms||9e3)));if(!ms.length)return;
  const filt=ms.filter(m=>!/embed|tts|whisper|dall|image|audio|moderation|realtime|transcribe|search|guard/i.test(m.model));const L=filt.length?filt:ms;
- const pick=re=>L.find(m=>re.test(m.model));
- if(!S.tiers.ultra)S.tiers.ultra=pick(strong)||L[0];const NR=L.filter(m=>!REASONING.test(m.model));const pk=re=>NR.find(m=>re.test(m.model));if(!S.tiers.fast)S.tiers.fast=pk(fast)||pk(small)||NR[0]||L[0];if(!S.tiers.mini)S.tiers.mini=pk(small)||S.tiers.fast||NR[0]||L[0];
- for(const t of ['ultra','fast','mini'])if(S.tiers[t])S.tiers[t]={pid:S.tiers[t].pid,model:S.tiers[t].model};save()}
+ const bk=t=>L.filter(m=>tierOf(m.model)===t&&(t==='ultra'||!REASONING.test(m.model)));
+ const pickT=(order,fb)=>{for(const t of order){const c=bk(t);if(c.length)return c[0]}return fb?L[0]:null};
+ for(const t of TIER_KEYS)if(!(S.tierList[t]||[]).length){const m=t==='ultra'?pickT(['ultra'],false):t==='fast'?pickT(['fast','mini','ultra'],true):pickT(['mini','fast','ultra'],true);if(m)S.tierList[t]=[{pid:m.pid,model:m.model}]}
+ pruneTierLists();save()}
 
 /* fetch with timeout + parent abort */
-async function xf(url,opt={},ms=30000,parent){const c=new AbortController();const t=setTimeout(()=>c.abort('timeout'),ms);const on=()=>c.abort('stopped');parent&&parent.addEventListener('abort',on);try{return await (nbHas('http')?nbFetch(url,opt,c.signal):fetch(url,{...opt,signal:c.signal}))}catch(e){if(parent?.aborted)throw new DOMException('Stopped','AbortError');if(c.signal.aborted)throw new Error('Timed out');if(nbHas('http')&&e&&e.message&&!/Failed to fetch/i.test(e.message))throw new Error('Network error: '+e.message);throw new Error('Network/CORS blocked — this API may not allow calls from a browser')}finally{clearTimeout(t);parent&&parent.removeEventListener('abort',on)}}
+async function xf(url,opt={},ms=30000,parent){if(parent?.aborted)throw new DOMException('Stopped','AbortError');const c=new AbortController();const t=setTimeout(()=>c.abort('timeout'),ms);const on=()=>c.abort('stopped');parent&&parent.addEventListener('abort',on);try{return await (nbHas('http')?nbFetch(url,opt,c.signal):fetch(url,{...opt,signal:c.signal}))}catch(e){if(parent?.aborted)throw new DOMException('Stopped','AbortError');if(c.signal.aborted)throw new Error('Timed out');if(nbHas('http')&&e&&e.message&&!/Failed to fetch/i.test(e.message))throw new Error('Network error: '+e.message);throw new Error('Network/CORS blocked — this API may not allow calls from a browser')}finally{clearTimeout(t);parent&&parent.removeEventListener('abort',on)}}
 const authH=p=>p.auth==='x-api-key'?{'x-api-key':p.key||''}:p.auth==='api-key'?{'api-key':p.key||''}:{Authorization:'Bearer '+(p.key||'')};
 async function okj(res){if(!res.ok){let t='';try{t=await res.text()}catch{}let m=t;try{const j=JSON.parse(t);const base=j.error?.message||j.message||j.detail||j.error||t;const raw=j.error?.metadata?.raw;const prov=j.error?.metadata?.provider_name;m=typeof raw==='string'&&raw&&!String(base).includes(raw.slice(0,24))?`${base}${prov?` (${prov})`:''}: ${raw}`:base}catch{}const err=new Error(`${res.status} ${typeof m==='string'?m.slice(0,220):JSON.stringify(m).slice(0,220)}`);err.status=res.status;const ra=res.headers?.get?.('retry-after');if(ra){const sec=/^\d+$/.test(ra.trim())?+ra.trim():Math.ceil((Date.parse(ra)-Date.now())/1000);if(sec>0&&Number.isFinite(sec))err.retryAfter=sec}throw err}return res.json()}
 const trimBase=b=>(b||'').replace(/\/+$/,'');
@@ -187,21 +182,53 @@ async function listModels(p){const b=trimBase(p.base);let j;
  return []}
 
 /* ---- streaming LLM ---- */
-async function* sse(res){const rd=res.body.getReader(),dec=new TextDecoder();let buf='';for(;;){const {done,value}=await rd.read();if(done)break;buf+=dec.decode(value,{stream:true});let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i).replace(/\r$/,'');buf=buf.slice(i+1);if(line.startsWith('data:')){const d=line.slice(5).trim();if(d&&d!=='[DONE]')yield d}}}}
+async function* sse(res,signal){if(signal?.aborted)throw new DOMException('Stopped','AbortError');const rd=res.body.getReader(),dec=new TextDecoder();const stop=()=>{try{rd.cancel()}catch{}};signal&&signal.addEventListener('abort',stop,{once:true});try{let buf='';for(;;){const {done,value}=await rd.read();if(done)break;buf+=dec.decode(value,{stream:true});let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i).replace(/\r$/,'');buf=buf.slice(i+1);if(line.startsWith('data:')){const d=line.slice(5).trim();if(d&&d!=='[DONE]')yield d}}}}finally{signal&&signal.removeEventListener('abort',stop)}if(signal?.aborted)throw new DOMException('Stopped','AbortError')}
 const splitData=u=>{const m=/^data:([^;]+);base64,(.*)$/.exec(u)||[];return {mime:m[1]||'image/jpeg',data:m[2]||''}};
-async function llm(o){const order=tierOrder(o.tier,{expand:true,limit:o.maxFallbacks??8});if(!order.length)throw Object.assign(new Error('No AI model connected'),{code:'nomodel'});let last,hadBusy=false,retryMs=2500;const badAuth=new Set();
- const runList=async(list,isRetry)=>{for(let i=0;i<list.length;i++){const r=list[i];if(badAuth.has(r.p.id))continue;
-  if((i>0||isRetry)&&o.onStatus)o.onStatus(isRetry?'Rate limited — retrying shortly...':isBusyErr(last)?'Switching model (rate limited)...':'Trying backup model...');
-  let got=false;try{return await llmOne(r,{...o,onDelta:t=>{got=true;o.onDelta&&o.onDelta(t)}})}
-  catch(e){if(e.name==='AbortError'||got)throw e;last=e;log(`Model ${r.p.name}/${r.model}: ${e.message}`,'e');noteModelError(r.p,r.model,e);
-   const st=e.status||(+(String(e.message||'').match(/^(\d{3})/)||[])[1]||0);
-   if(accessOf(st,e.message)==='auth')badAuth.add(r.p.id);
-   if(isBusyErr(e)){hadBusy=true;if(e.retryAfter)retryMs=Math.min(6000,Math.max(1500,e.retryAfter*1000))}}}return null};
- const first=await runList(order,false);if(first)return first;
- if(hadBusy&&!o.noRetry){o.onStatus&&o.onStatus('Rate limited — retrying shortly...');await waitAbort(retryMs,o.signal);
-  const retryList=order.filter(r=>!badAuth.has(r.p.id)).slice(0,2);
-  const second=await runList(retryList,true);if(second)return second}
- S.usage.err++;save();throw last}
+const SESS_FAIL=new Set(); // models that failed this session (429 excluded); skipped until reload
+const STAGGER_MS=3000;
+async function llm(o){const order=tierOrder(o.tier);if(!order.length)throw Object.assign(new Error('No AI model connected'),{code:'nomodel'});return llmRace(order,o)}
+// First model starts. If it has not answered within 3s, the next one starts too (staggered by 3s).
+// The first to produce a token/thinking chunk wins; the others are aborted. A failed model is skipped for this request.
+function llmRace(order,o){return new Promise((resolve,reject)=>{
+ const key=r=>r.p.id+'|'+r.model;
+ let cands=order.filter(r=>!SESS_FAIL.has(key(r)));if(!cands.length)cands=order;
+ const deadP=new Set(),failed=new Set(),runs=[];
+ let winner=null,next=0,running=0,last=null,settled=false,timer=null;
+ const onStop=()=>finish(false,new DOMException('Stopped','AbortError'));
+ const finish=(ok,val,except)=>{if(settled)return;settled=true;clearTimeout(timer);o.signal&&o.signal.removeEventListener('abort',onStop);for(const x of runs)if(x!==except)x.ctrl.abort('done');if(!ok&&val?.name!=='AbortError'){S.usage.err++;save()}ok?resolve(val):reject(val)};
+ if(o.signal){if(o.signal.aborted)return onStop();o.signal.addEventListener('abort',onStop)}
+ const claim=run=>{if(!winner){winner=run;clearTimeout(timer);for(const x of runs)if(x!==run)x.ctrl.abort('lost')}return winner===run};
+ const lost=run=>settled||(!!winner&&winner!==run);
+ const launch=()=>{if(settled||winner)return;
+  while(next<cands.length&&(deadP.has(cands[next].p.id)||failed.has(key(cands[next]))))next++;
+  if(next>=cands.length){if(!running)finish(false,last||new Error('No AI model answered'));return}
+  if(next>0&&o.onStatus)o.onStatus(isBusyErr(last)?'Switching model (rate limited)...':'Trying backup model...');
+  const run={r:cands[next++],ctrl:new AbortController()};runs.push(run);running++;
+  clearTimeout(timer);timer=setTimeout(launch,STAGGER_MS);
+  attempt(run)};
+ const attempt=async run=>{
+  for(let retry=0;;retry++){
+   try{
+    const res=await llmOne(run.r,{...o,signal:run.ctrl.signal,onDelta:t=>{if(claim(run)&&o.onDelta)o.onDelta(t)},onThink:t=>{if(claim(run)&&o.onThink)o.onThink(t)}});
+    if(!winner)claim(run);
+    running--;
+    if(winner===run)finish(true,res,run);
+    return;
+   }catch(e){
+    if(lost(run)){running--;return}
+    if(winner===run){running--;finish(false,e);return}
+    log(`Model ${run.r.p.name}/${run.r.model}: ${e.message}`,'e');
+    last=e;noteModelError(run.r.p,run.r.model,e);
+    const st=e.status||(+(String(e.message).match(/^(\d{3})/)||[])[1]||0);const acc=accessOf(st,e.message);const busy=acc==='busy';
+    if(busy&&retry===0&&!o.noRetry){const ms=e.retryAfter?Math.min(6000,Math.max(1500,e.retryAfter*1000)):3000;o.onWait&&o.onWait(Math.round(ms/1000));o.onStatus&&o.onStatus('Rate limited — retrying shortly...');try{await waitAbort(ms,run.ctrl.signal)}catch{running--;return}if(lost(run)){running--;return}continue}
+    running--;failed.add(key(run.r));if(!busy)SESS_FAIL.add(key(run.r));
+    if(acc==='auth'||/Timed out|Network|CORS|not answering/i.test(e.message))deadP.add(run.r.p.id);
+    launch();return;
+   }
+  }
+ };
+ launch();
+})}
 async function llmOne(r,{system,messages,onDelta,onThink,signal,maxTokens=4096}){
  const {p,model}=r;const b=trimBase(p.base);const t0=performance.now();let out='';S.usage.req++;
  S.usage.tin+=Math.round((system.length+messages.reduce((a,m)=>a+m.content.length,0))/4);
@@ -210,27 +237,27 @@ async function llmOne(r,{system,messages,onDelta,onThink,signal,maxTokens=4096})
   const msgs=messages.map(m=>({role:m.role,content:[...(m.images||[]).map(u=>{const d=splitData(u);return {type:'image',source:{type:'base64',media_type:d.mime,data:d.data}}}),{type:'text',text:m.content||' '}]}));
   res=await xf(b+'/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':p.key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model,max_tokens:maxTokens,system,messages:msgs,stream:true})},120000,signal);
   if(!res.ok)await okj(res);
-  for await(const d of sse(res)){let j;try{j=JSON.parse(d)}catch{continue}if(j.type==='content_block_delta'){if(j.delta.text){out+=j.delta.text;onDelta&&onDelta(out)}else if(j.delta.thinking)onThink&&onThink(j.delta.thinking)}else if(j.type==='error'){const err=new Error(j.error?.message||'Stream error');if(/rate_limit/i.test(j.error?.type||''))err.status=429;throw err}}
+  for await(const d of sse(res,signal)){let j;try{j=JSON.parse(d)}catch{continue}if(j.type==='content_block_delta'){if(j.delta.text){out+=j.delta.text;onDelta&&onDelta(out)}else if(j.delta.thinking)onThink&&onThink(j.delta.thinking)}else if(j.type==='error'){const err=new Error(j.error?.message||'Stream error');if(/rate_limit/i.test(j.error?.type||''))err.status=429;throw err}}
  }else if(p.format==='gemini'){
   const contents=messages.map(m=>({role:m.role==='assistant'?'model':'user',parts:[...(m.images||[]).map(u=>{const d=splitData(u);return {inline_data:{mime_type:d.mime,data:d.data}}}),{text:m.content||' '}]}));
   res=await xf(`${b}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(p.key)}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents,generationConfig:{maxOutputTokens:maxTokens}})},120000,signal);
   if(!res.ok)await okj(res);
-  for await(const d of sse(res)){let j;try{j=JSON.parse(d)}catch{continue}for(const pt of j.candidates?.[0]?.content?.parts||[]){if(pt.thought){onThink&&onThink(pt.text||'')}else if(pt.text){out+=pt.text;onDelta&&onDelta(out)}}}
+  for await(const d of sse(res,signal)){let j;try{j=JSON.parse(d)}catch{continue}for(const pt of j.candidates?.[0]?.content?.parts||[]){if(pt.thought){onThink&&onThink(pt.text||'')}else if(pt.text){out+=pt.text;onDelta&&onDelta(out)}}}
  }else{
   const msgs=[{role:'system',content:system},...messages.map(m=>m.images?.length?{role:m.role,content:[{type:'text',text:m.content||' '},...m.images.map(u=>({type:'image_url',image_url:{url:u}}))]}:{role:m.role,content:m.content})];
   const go=x=>xf(b+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',...authH(p)},body:JSON.stringify({model,messages:msgs,stream:true,...x})},120000,signal);
   res=await go(maxTokens<4096?{max_tokens:maxTokens}:{});if(res.status===400&&maxTokens<4096){const t=await res.clone().text();if(/max_tokens|unsupported/i.test(t))res=await go({})}
   if(!res.ok)await okj(res);
-  for await(const d of sse(res)){let j;try{j=JSON.parse(d)}catch{continue}if(j.error){const code=j.error.code||j.error.status||'';const raw=j.error.metadata?.raw||'';const msg=(code?code+' ':'')+(j.error.message||'Stream error')+(raw?': '+raw:'');const err=new Error(msg.slice(0,220));if(code)err.status=+code;throw err}const ch=j.choices?.[0];const dl=ch?.delta||{};const th=dl.reasoning_content||dl.reasoning;if(th)onThink&&onThink(th);if(dl.content){out+=dl.content;onDelta&&onDelta(out)}if(!out&&ch?.finish_reason==='error'){const err=new Error('502 Provider stream error');err.status=502;throw err}}
+  for await(const d of sse(res,signal)){let j;try{j=JSON.parse(d)}catch{continue}if(j.error){const code=j.error.code||j.error.status||'';const raw=j.error.metadata?.raw||'';const msg=(code?code+' ':'')+(j.error.message||'Stream error')+(raw?': '+raw:'');const err=new Error(msg.slice(0,220));if(code)err.status=+code;throw err}const ch=j.choices?.[0];const dl=ch?.delta||{};const th=dl.reasoning_content||dl.reasoning;if(th)onThink&&onThink(th);if(dl.content){out+=dl.content;onDelta&&onDelta(out)}if(!out&&ch?.finish_reason==='error'){const err=new Error('502 Provider stream error');err.status=502;throw err}}
  }
  const ms=performance.now()-t0;S.usage.lat+=ms;S.usage.latN++;S.usage.tout+=Math.round(out.length/4);save();
  return {text:out,model,pname:p.name}}
-async function llmOnce(tier,system,user,signal){try{return (await llm({tier,system,messages:[{role:'user',content:user}],signal,maxTokens:600,maxFallbacks:4,noRetry:true})).text}catch(e){if(e.name==='AbortError')throw e;log('Planner fallback: '+e.message,'w');return ''}}
+async function llmOnce(tier,system,user,signal){try{return (await llm({tier,system,messages:[{role:'user',content:user}],signal,maxTokens:600,noRetry:true})).text}catch(e){if(e.name==='AbortError')throw e;log('Planner fallback: '+e.message,'w');return ''}}
 
 /* ============ SEARCH PIPELINE ============ */
 const FRESH=/(latest|today|tonight|now|current|currently|recent|news|breaking|update|this (week|month|year)|yesterday|price|rate|score|result|weather|stock|live|released?|launch|election|2024|2025|2026|2027|আজ|আজকের|এখন|সর্বশেষ|বর্তমান|খবর|সংবাদ|দাম|মূল্য|দর|হালনাগাদ|নতুন|চলতি|গতকাল|ফলাফল|আবহাওয়া|২০২[৪-৯])/i;
 const OFFICIAL=/(government|govt|gov\b|ministry|policy|law|act\b|circular|notice|gazette|regulation|rule|official|সরকার|মন্ত্রণালয়|নীতিমালা|নীতি|আইন|প্রজ্ঞাপন|বিজ্ঞপ্তি|পরিপত্র|গেজেট|অধিদপ্তর|বোর্ড|নির্দেশনা)/i;
-const ACADEMIC=/(research|paper|study|studies|journal|doi|meta-analysis|thesis|evidence|গবেষণা|জার্নাল|থিসিস)/i;
+const ACADEMIC=/(\b(research|paper|study|studies|journal|doi\b|meta-analysis|thesis|evidence)|গবেষণা|জার্নাল|থিসিস)/i;
 const LOOKUP=/(who is|who are|what is the|how much|how many|where is|when (is|was|did)|compare|vs\.?|best|review|ceo|president|minister|কে |কারা|কত|কোথায়|কখন|তুলনা|সেরা|search|খুঁজ|সার্চ|https?:\/\/)/i;
 const BD=/(bangladesh|dhaka|bd\b|বাংলাদেশ|ঢাকা|টাকা|সরকার|বোর্ড|উপজেলা|জেলা)/i;
 const NEWSQ=/(news|breaking|headline|what happened|খবর|সংবাদ|ঘটনা)/i,NOWQ=/(today|tonight|right now|live|আজ|আজকের|এখন)/i,WEEKQ=/(price|rate|score|weather|stock|দাম|মূল্য|দর|আবহাওয়া)/i,CURQ=/(latest|current|currently|recent|now|newest|this (week|month|year)|net ?worth|ranking|richest|who is the (ceo|president|prime minister|minister)|সর্বশেষ|বর্তমান|হালনাগাদ|নতুন|চলতি)/i,HISTQ=/\b(in|of|during|year)\s+(19|20)\d\d\b|history|historical|ইতিহাস|সালে/i;
@@ -281,8 +308,8 @@ function trustOf(u){const d=dom(u);if(!d)return {s:45,k:'Unknown'};
  if(LOW.test(d))return {s:32,k:'Social'};return {s:42,k:'Web'}}
 function urlDate(u){const m=String(u).match(/\/(20\d\d)[\/-](0[1-9]|1[0-2])(?:[\/-](0[1-9]|[12]\d|3[01]))?[\/-]/);return m?Date.UTC(+m[1],+m[2]-1,+(m[3]||15)):null}
 function parseDate(s){if(!s)return null;if(/^\d+\s+(minute|hour|day|week|month|year)s?\s+ago/i.test(s)){const [n,u]=s.split(/\s+/);const m={minute:6e4,hour:36e5,day:864e5,week:6048e5,month:2592e6,year:31536e6}[u.replace(/s$/,'').toLowerCase()];return Date.now()-n*m}const t=Date.parse(s);return isNaN(t)?null:t}
-const canon=u=>{try{const x=new URL(u);[...x.searchParams.keys()].forEach(k=>{if(/^(utm_|fbclid|gclid|ref|mc_)/.test(k))x.searchParams.delete(k)});return (x.hostname.replace(/^www\./,'')+x.pathname.replace(/\/$/,'')+x.search).toLowerCase()}catch{return u}};
-const toks=s=>(s||'').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w=>w.length>2);
+const canon=u=>{try{const x=new URL(u);[...x.searchParams.keys()].forEach(k=>{if(/^utm_/.test(k)||k==='ref'||k==='refsrc')x.searchParams.delete(k)});return (x.hostname.replace(/^www\./,'')+x.pathname.replace(/\/$/,'')+x.search).toLowerCase()}catch{return u}};
+const toks=s=>(s||'').toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(w=>w.length>2);
 function rankResults(all,q,c,max){
  const seen=new Map();for(const r of all){const k=canon(r.url);if(!seen.has(k))seen.set(k,{...r,hits:1});else{const o=seen.get(k);o.hits++;if((r.text||'').length>(o.text||'').length)o.text=r.text;if(!o.date&&r.date)o.date=r.date}}
  let list=[...seen.values()];const titles=new Set();list=list.filter(r=>{const t=(r.title||'').toLowerCase().replace(/\W+/g,' ').trim().slice(0,60);if(t&&titles.has(t))return false;titles.add(t);return true});
@@ -299,16 +326,24 @@ function rankResults(all,q,c,max){
  return out}
 async function crawlTop(list,signal,status){const cp=provs('crawl')[0];if(!cp||!S.settings.crawl)return;const targets=list.slice(0,6).filter(r=>(r.text||'').length<1500).slice(0,5);if(!targets.length)return;status(`Reading ${targets.length} pages`);
  await Promise.all(targets.map(async r=>{try{const txt=await readPage(cp,r.url,signal);if(txt&&txt.length>(r.text||'').length){if(!r.ts){const d=pageDate(txt);if(d)r.ts=d}r.text=txt.replace(/\s+/g,' ').slice(0,4000);r.full=true}}catch(e){if(e.name==='AbortError')throw e;log('Page read failed '+dom(r.url)+': '+e.message,'w')}}))}
+const SITE_RE=/\b((?:[a-z0-9-]+\.)+(?:com|org|net|info|io|ai|gov|edu|co|news|help|bd|com\.bd|gov\.bd|org\.bd|net\.bd|edu\.bd))\b/i;
+const SITE_ALIAS=[[/প্রথম আলো|prothom ?alo/i,'prothomalo.com'],[/anthropic.{0,12}help|claude.{0,8}help/i,'support.claude.com']];
+function siteOf(q){const m=SITE_RE.exec(q||'');if(m)return m[1].toLowerCase().replace(/^www\./,'');const a=SITE_ALIAS.find(([re])=>re.test(q||''));return a?a[1]:''}
+// read the named site itself (its front page or news list) so its own content is used first
+async function siteDirect(site,signal){const cp=provs('crawl')[0];try{if(cp)return (await readPage(cp,'https://'+site,signal))||'';const r=await xf('https://'+site+'/',{},15000,signal);if(!r.ok)return '';return (await r.text()).replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim()}catch(e){if(e.name==='AbortError')throw e;return ''}}
 async function research(q,signal,status,history,cands=[],n=3){
  const sp=provs('search');if(!sp.length)return {sources:[],queries:[],note:'nosearch'};
  const c=classify(q);status('Planning search');
  const plan=await planQueries(q,c,signal,history,cands,n);const queries=plan.queries;
  status(`Searching ${queries.length} queries`);
  const run=async qs=>{const res=await Promise.allSettled(qs.map((x,i)=>{const order=[...sp.slice(i%sp.length),...sp.slice(0,i%sp.length)];return searchFailover(x,c,6,signal,order)}));if(signal.aborted)throw new DOMException('Stopped','AbortError');return res.flatMap(r=>r.status==='fulfilled'?r.value:[])};
- let all=await run(queries);
+ const site=siteOf(q);let direct=null,siteRes=null;
+ if(site){status('Reading '+site);const [sr,txt]=await Promise.all([run([`site:${site} ${q}`]),siteDirect(site,signal)]);if(txt&&txt.trim().length>200)direct={url:'https://'+site+'/',title:site,text:txt.slice(0,8000),kind:'official',trust:90,full:true,ts:Date.now(),date:null,hits:1};c.site=site;siteRes=sr}
+ let all=await run(queries);if(site&&siteRes)all=siteRes.concat(all);
  if(c.recency&&all.length<4){c.noTime=true;status('Searching wider');all=all.concat(await run(queries.slice(0,2)));c.noTime=false}
- const sources=rankResults(all,q,c,S.settings.maxSources);await crawlTop(sources,signal,status);
- log(`Search "${q.slice(0,60)}" → ${all.length} results, ${sources.length} used`);
+ let sources=rankResults(all,q,c,S.settings.maxSources);if(site){const own=sources.filter(r=>dom(r.url).endsWith(site));sources=direct?[direct,...own.filter(r=>r.url!==direct.url)].slice(0,S.settings.maxSources):own}
+ await crawlTop(sources,signal,status);
+ log(`Search: ${queries.length} queries via ${provs('search')[0]?.name||'search'} → ${all.length} results, ${sources.length} used`);
  return {sources,queries,intent:c,skills:plan.skills}}
 
 /* ============ skills (built in: hidden, chosen automatically) ============ */
@@ -357,11 +392,11 @@ const BUILTIN = [
 - Give amounts in Taka (৳) and dates in a clear format; mention the fiscal year where relevant.
 - Major outlets: Prothom Alo, The Daily Star, bdnews24, TBS, Dhaka Tribune, BSS. Treat Facebook posts and YouTube as unconfirmed.
 - Write Bangla answers in natural, standard Bangla (cholito bhasha), not word-for-word translation.` },
-    { id: "academic-search", name: "Academic evidence", desc: "Research papers, studies, science", match: /research|paper|study|studies|journal|meta-analysis|evidence|scientific|thesis|গবেষণা|জার্নাল|থিসিস|প্রবন্ধ/i, body: `- Prefer systematic reviews and meta-analyses, then randomised or large studies, then small or observational ones; say which kind each source is.
+    { id: "academic-search", name: "Academic evidence", desc: "Research papers, studies, science", match: /\b(research|paper|study|studies|journal|meta-analysis|evidence|scientific|thesis)|গবেষণা|জার্নাল|থিসিস|প্রবন্ধ/i, body: `- Prefer systematic reviews and meta-analyses, then randomised or large studies, then small or observational ones; say which kind each source is.
 - Give authors or organisation, year and venue when citing a study; mention sample size and main limitation when relevant.
 - Never fabricate DOIs, titles or numbers. If a paper is not in the sources, do not cite it.
 - Distinguish correlation from causation and preliminary results (preprints) from peer-reviewed findings.` },
-    { id: "comparison-buying", name: "Comparisons and buying", desc: "Compare products, prices, options", match: /\bvs\.?\b|versus|compare|comparison|which is better|best\b|price|cheapest|review|তুলনা|কোনটা ভালো|দাম|সেরা|পার্থক্য/i, body: `- Start with a one-line verdict for the most common need, then "pick X if…, pick Y if…".
+    { id: "comparison-buying", name: "Comparisons and buying", desc: "Compare products, prices, options", match: /\bvs\.?\b|versus|compare|comparison|which is better|best\b|price|cheapest|\breview|তুলনা|কোনটা ভালো|দাম|সেরা|পার্থক্য/i, body: `- Start with a one-line verdict for the most common need, then "pick X if…, pick Y if…".
 - Use a compact table for 2-4 options on the same attributes (price, key specs, pros, cons).
 - Prices: give currency, the source and date; note they change. Prefer official store/manufacturer pages for specs.
 - Be honest about trade-offs; do not invent specs or ratings.` },
@@ -373,7 +408,7 @@ const BUILTIN = [
 - Short sentences, active voice, concrete words. One idea per paragraph.
 - Cut filler ("it is important to note", "in today's world"). Prefer examples over abstractions.
 - End with what the reader should do or remember. Match the requested length.` },
-    { id: "bangla-writing", name: "Bangla writing", desc: "Natural, correct Bangla", match: /[ঀ-৿]/, body: `- Write natural standard Bangla (চলিত ভাষা) with correct spelling per Bangla Academy rules; avoid mixing সাধু and চলিত.
+    { id: "bangla-writing", name: "Bangla writing", desc: "Natural, correct Bangla", match: /লিখ|লেখ|রচনা|খসড়া|সম্পাদনা|বানান|শুদ্ধ করে|ঠিক করে/, body: `- Write natural standard Bangla (চলিত ভাষা) with correct spelling per Bangla Academy rules; avoid mixing সাধু and চলিত.
 - Keep widely used English technical terms (API, app, server) in English where Bangla readers use them that way.
 - Use Bangla digits only if the user does; keep units and names consistent.` },
     { id: "email-letter", name: "Emails and letters", desc: "Emails, applications, formal letters", match: /\b(email|e-mail|mail|letter|application|reply to)\b|ইমেইল|চিঠি|আবেদন|দরখাস্ত|পত্র/i, body: `- Subject line that says the point. Open with the purpose in one sentence.
@@ -410,14 +445,14 @@ const BUILTIN = [
 - Choose the register that fits (formal, friendly). Add a short note only for idioms or ambiguous terms.` },
     { id: "proofread", name: "Proofreading and editing", desc: "Fix grammar, spelling, style", match: /proofread|grammar|correct (this|my)|fix (the )?(spelling|grammar)|edit (this|my)|polish|ব্যাকরণ|বানান|ঠিক করে দাও|শুদ্ধ/i, body: `- Return the corrected text first. Then list only the important changes briefly.
 - Keep the writer's voice and meaning; do not rewrite more than asked.` },
-    { id: "academic-writing", name: "Academic writing", desc: "Thesis, papers, reports, references", match: /thesis|dissertation|manuscript|abstract|literature review|methodology|citation|reference list|apa|ieee|harvard style|থিসিস|গবেষণাপত্র|সাহিত্য পর্যালোচনা/i, body: `- Follow the standard structure (abstract, introduction, methods, results, discussion, conclusion) unless told otherwise.
+    { id: "academic-writing", name: "Academic writing", desc: "Thesis, papers, reports, references", match: /\b(thesis|dissertation|manuscript|abstract|literature review|methodology|citation|reference list|apa|ieee|harvard style)|থিসিস|গবেষণাপত্র|সাহিত্য পর্যালোচনা/i, body: `- Follow the standard structure (abstract, introduction, methods, results, discussion, conclusion) unless told otherwise.
 - Precise, hedged claims ("suggests", "is associated with"); define abbreviations on first use.
 - Never invent references. Format citations in the requested style (APA 7 by default) only from details provided or found.
 - For defences/viva: anticipate likely questions about methods, limitations and novelty with concise answers.` },
     { id: "presentation", name: "Presentations", desc: "Slides, talk outlines, speeches", match: /presentation|slides?|deck|powerpoint|ppt|speech|talk|প্রেজেন্টেশন|স্লাইড|বক্তৃতা|উপস্থাপনা/i, body: `- One message per slide; slide titles that state the takeaway ("Sales grew 20%" not "Sales").
 - 3-5 bullets max per slide, few words each; suggest a visual (chart, photo, diagram) for each.
 - Story: problem → evidence → solution → next step. Include speaker notes when asked for a speech.` },
-    { id: "social-content", name: "Social posts and captions", desc: "Posts, captions, video scripts", match: /caption|post for|facebook|instagram|linkedin|youtube|tiktok|script|hashtag|ক্যাপশন|পোস্ট|ভিডিও স্ক্রিপ্ট/i, body: `- Hook in the first line. Short lines, one idea, a clear call to action.
+    { id: "social-content", name: "Social posts and captions", desc: "Posts, captions, video scripts", match: /caption|post for|facebook|instagram|linkedin|youtube|tiktok|\bscript|hashtag|ক্যাপশন|পোস্ট|ভিডিও স্ক্রিপ্ট/i, body: `- Hook in the first line. Short lines, one idea, a clear call to action.
 - Match the platform: LinkedIn professional, Facebook conversational, YouTube scripts with intro hook, sections, outro.
 - Offer 2-3 variations when the user is choosing.` },
     { id: "cv-career", name: "CV and career", desc: "Resume, cover letter, interviews", match: /\b(cv|resume|cover letter|interview|job|linkedin profile|career)\b|চাকরি|সিভি|ইন্টারভিউ|সাক্ষাৎকার/i, body: `- Achievement bullets: action verb + what + measurable result. Tailor to the job ad's keywords.
@@ -429,7 +464,7 @@ const BUILTIN = [
 - Colour: a neutral base, one accent for actions, enough contrast (WCAG AA). Avoid gradients unless asked.
 - Typography: max 2 typefaces, a clear size scale, line length 45-75 characters.
 - Give concrete values (hex colours, px sizes, font names) rather than vague advice.` },
-    { id: "data-viz", name: "Charts and data visuals", desc: "Choose and design charts", match: /chart|graph|plot|visuali[sz]|dashboard|infographic|চার্ট|গ্রাফ|ড্যাশবোর্ড/i, body: `- Pick by question: trend over time → line; compare categories → bar (sorted); part of whole → stacked bar (pie only for ≤3 parts); relationship → scatter; distribution → histogram.
+    { id: "data-viz", name: "Charts and data visuals", desc: "Choose and design charts", match: /\b(chart|graph|plot|visuali[sz]|dashboard|infographic)|চার্ট|গ্রাফ|ড্যাশবোর্ড/i, body: `- Pick by question: trend over time → line; compare categories → bar (sorted); part of whole → stacked bar (pie only for ≤3 parts); relationship → scatter; distribution → histogram.
 - Title states the insight. Label axes with units. Start bar axes at zero. Direct labels over legends.
 - One highlight colour, the rest grey.` },
     /* ---------- Coding ---------- */
@@ -468,7 +503,7 @@ const BUILTIN = [
 - Warn before destructive commands (reset --hard, force push, rm -rf).
 - If the user only has a phone, prefer web-based steps (GitHub website, hosting dashboards) over terminal ones.` },
     /* ---------- Study and thinking ---------- */
-    { id: "tutor", name: "Tutor", desc: "Explain concepts, exam prep", match: /explain|what is|how does|why does|teach|learn|exam|quiz|mcq|ব্যাখ্যা|বুঝিয়ে|কী\s|কেন|পরীক্ষা|শিখতে/i, body: `- Start with a one-sentence answer, then build up: intuition, then detail, then an example.
+    { id: "tutor", name: "Tutor", desc: "Explain concepts, exam prep", match: /\b(explain|what is|how does|why does|teach|learn|exams?\b|quiz|mcq)|ব্যাখ্যা|বুঝিয়ে|কী\s|কেন|পরীক্ষা|শিখতে/i, body: `- Start with a one-sentence answer, then build up: intuition, then detail, then an example.
 - Use analogies from everyday life; define every new term.
 - For exam prep: key points to remember, a common mistake, and 2-3 practice questions with answers when useful.` },
     { id: "math", name: "Maths and calculations", desc: "Step-by-step maths and numbers", match: /calculate|solve|equation|percent|percentage|formula|integral|derivative|probability|statistics|গণিত|হিসাব|সমাধান|শতাংশ|অংক/i, body: `- Show the steps clearly, one operation per line, with units.
@@ -524,9 +559,10 @@ function skillText(list, cap = 12000) {
             b = (s.scripts ? "(This skill mentions scripts or files. You cannot run code or write files here: follow only its guidance on thinking, structure and writing.)\n" : "") + b.slice(0, 6000) + (s.refs ? "\n" + s.refs.slice(0, 3000) : "");
         }
         const part = `\n### ${s.name}\n${b}\n`;
-        if (out.length + part.length > cap)
+        const room = cap - out.length;
+        if (room <= 0)
             break;
-        out += part;
+        out += part.length > room ? part.slice(0, room) : part;
     }
     return out;
 }
@@ -633,7 +669,7 @@ async function drRun(c,m){const job=m.job;if(DR[m.id]||busy)return;const ctrl=ne
     else step('No important gaps found');job.phase='write'}
    else if(job.phase==='write'){if(!job.notes.length)throw new Error('No usable sources were found for this question');step(`Writing ${dims.length} sections`);
     const follow=job.notes.find(n=>n.dim==='Follow-up findings')?.text||'';
-    const sys=['You are the writing step of a deep research agent.',skillText([...stageSkills('write',all,job.q,1),...pickSkills(job.q,BUILTIN.filter(s=>!s.stage),2)],14000),langNote(job.q)].join('\n\n');
+    const sys=['You are the writing step of a deep research agent.',skillText([...stageSkills('write',all,job.q,1),...pickSkills(job.q,BUILTIN.filter(s=>!s.stage),2)],4000),langNote(job.q)].join('\n\n');
     const secs=await Promise.all(dims.map(async d=>{const own=job.notes.find(n=>n.dim===d.title)?.text||'';if(!own&&!follow)return null;
      try{return (await ask(job.tier,sys,`Research question: ${job.q}\nWrite the report section "${d.title}" (start with "## ${d.title}"), 180-400 words, from these notes only. Keep [S#] citations exactly.\n\nNotes:\n${own}${follow?'\n\nExtra notes (use only what fits this section):\n'+follow.slice(0,4000):''}`,1600,sig)).text.trim()}catch(e){if(e.name==='AbortError')throw e;log('Section failed: '+e.message,'e');return null}}));
     job.sections=secs.filter(Boolean);if(!job.sections.length)throw new Error('The AI could not write the report');step(`Wrote ${job.sections.length} sections`);job.phase='final'}
@@ -675,48 +711,20 @@ function prettyModel(id){if(!id)return '';let s=String(id).split('/').pop();cons
 const modelLabel=(pname,model)=>`${prettyModel(model)}${pname?' · '+pname:''}`;
 
 /* ============ model access: works for every provider ============ */
-async function orCredit(p,signal){const h={Authorization:'Bearer '+p.key};
- try{const j=await okj(await xf('https://openrouter.ai/api/v1/credits',{headers:h},15000,signal));const d=j.data||{};if(d.total_credits!=null)return (+d.total_credits-(+d.total_usage||0))>0}catch(e){if(/^401/.test(e.message))throw new Error('401 Key not valid — make a new key and add it again')}
- try{const j=await okj(await xf('https://openrouter.ai/api/v1/key',{headers:h},15000,signal));const d=j.data||{};if(d.limit_remaining!=null&&+d.limit_remaining<=0)return false;if(d.is_free_tier===true)return false}catch(e){if(/^401/.test(e.message))throw new Error('401 Key not valid — make a new key and add it again')}
- return null}
-async function probeSafe(p,m,signal){for(let t=0;t<3;t++){const r=await probeModel(p,m,signal);if(r.s!=='busy')return r;await wait(4000*(t+1))}return {s:'busy'}}
-// OpenRouter: list from /models (free only when there is no credit) and test just the few in use — no wasted daily quota.
-// Other providers: test each listed model (a few at a time, slowing down when the provider says "too many requests").
-// Light check: take the provider's model list and mark the free ones. No test request per model.
-// A model that fails later during a real chat is removed by noteModelError.
-async function quickAccess(p){const all=[...new Set(p.allModels?.length?p.allModels:(p.models||[]))];
- try{const m=await listModels(p);if(m.length)all.splice(0,all.length,...new Set([...m,...all]))}catch(e){if(!all.length)throw e}
- const free=new Set([...(p.free||[]),...all.filter(m=>/:free$/.test(m))]);p.free=[...free];p.allModels=all;
- p.access={};for(const m of all)p.access[m]={s:'listed',free:free.has(m)};p.models=all;p.checked=Date.now();return {ok:all.length>0,total:all.length,n:all.length}}
-async function checkAccess(p,onProg,signal,only){
- let all=p.allModels&&p.allModels.length?p.allModels:(p.models||[]);try{const m=await listModels(p);if(m.length)all=m}catch(e){if(!all.length)throw e}
- all=[...new Set(all)];p.allModels=all;const chat=all;const acc={...(only?p.access||{}:{})};
- if(isOR(p)){const credit=await orCredit(p,signal);p.credit=credit;
-  const free=new Set([...(p.free||[]),...chat.filter(m=>/:free$/.test(m))]);
-  for(const m of chat)if(!only||!acc[m])acc[m]=credit===false&&!free.has(m)?{s:'credit'}:{s:'listed'};
-  const usable=chat.filter(m=>acc[m].s!=='credit');
-  const pick=usable.filter(m=>!only||!acc[m]||['down','unknown','busy'].includes(acc[m].s));
-  let d=0,auth=0;const q=[...pick];onProg&&onProg(0,pick.length);
-  const worker=async()=>{while(q.length){if(signal?.aborted)throw new DOMException('Stopped','AbortError');const m=q.shift();acc[m]=await probeSafe(p,m,signal);if(acc[m].s==='auth')auth++;onProg&&onProg(++d,pick.length);if(auth>=3&&!Object.values(acc).some(x=>x.s==='ok'))q.length=0}};
-  await Promise.all(Array.from({length:Math.min(3,pick.length||1)},worker));
-  if(auth&&!Object.values(acc).some(x=>x.s==='ok'))throw new Error('401 Key not valid — make a new key and add it again')}
- else{const cand=only?chat.filter(m=>!acc[m]||['down','unknown','busy'].includes(acc[m].s)):chat;let done=0,auth=0,okN=0;const q=[...cand];onProg&&onProg(0,cand.length);
-  const worker=async()=>{while(q.length){if(signal?.aborted)throw new DOMException('Stopped','AbortError');const m=q.shift();const r=await probeSafe(p,m,signal);acc[m]=r;if(r.s==='auth')auth++;if(r.s==='ok')okN++;done++;onProg&&onProg(done,cand.length);if(auth>=3&&!okN)q.length=0}};
-  await Promise.all(Array.from({length:Math.min(3,cand.length||1)},worker));
-  if(auth&&!okN&&!Object.values(acc).some(x=>x.s==='ok'))throw new Error('401 Key not valid — make a new key and add it again');
-  for(const m of chat)if(!acc[m])acc[m]={s:'unknown'}}
- p.access=acc;p.checked=Date.now();const ok=chat.filter(m=>['ok','busy'].includes(acc[m].s));p.models=ok;return {ok:ok.length,total:all.length,sample:Object.values(acc).map(x=>x&&x.err).find(Boolean)}}
+// Marks every listed model as usable-on-list (no per-model probe); used by quick connect and the daily re-check
+async function quickAccess(p,list){const all=list||await listModels(p);const ids=[...new Set(all)];const free=new Set([...(p.free||[]),...ids.filter(m=>/:free$/.test(m))]);p.free=[...free];p.access={};for(const id of ids)p.access[id]={s:'listed',free:free.has(id)};p.models=ids;p.allModels=ids;p.checked=Date.now();return {ok:ids.length>0,total:ids.length,n:ids.length,sample:''}}
 // once a day, quietly re-check new or unavailable models (never re-tests the ones already known to work)
 async function recheckModels(){if(!navigator.onLine)return;for(const p of provs('model')){if(p.checked&&Date.now()-p.checked<864e5)continue;if(!p.access){p.checked=Date.now();continue}
- try{await quickAccess(p);for(const t of ['ultra','fast','mini'])if(S.tiers[t]?.pid===p.id&&!p.models.includes(S.tiers[t].model))S.tiers[t]=null;autoAssign();updateModelBtn();save();log(`Models re-checked: ${p.name} · ${p.models.length} available`)}catch(e){log(`Model re-check ${p.name}: ${e.message}`,'e')}}}
+ try{await quickAccess(p);pruneTierLists();autoAssign();updateModelBtn();save();log(`Models re-checked: ${p.name} · ${p.models.length} available`)}catch(e){log(`Model re-check ${p.name}: ${e.message}`,'e')}}}
 
 /* ============ answer check: is each number really in the cited source? ============ */
 const BN2EN=s=>String(s).replace(/[০-৯]/g,d=>'০১২৩৪৫৬৭৮৯'.indexOf(d));
+const hasNum=(t,n)=>new RegExp('(?<![\\d.])'+n.replace(/\./g,'\\.')+'(?!\\d|\\.\\d)').test(t);
 function verifyCites(text,sources){if(!sources?.length)return text;const src=sources.map(s=>BN2EN((s.title||'')+' '+(s.text||'')).replace(/,(?=\d{3})/g,''));
  return text.split(/(?<=[.!?।])\s+/).map(sen=>{const cites=[...sen.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)];if(!cites.length)return sen;
   const nums=(BN2EN(sen.replace(/\[[\d,\s]+\]/g,'')).match(/\d[\d,]*(?:\.\d+)?/g)||[]).map(x=>x.replace(/,/g,'')).filter(x=>x.length>=2&&!/^(19|20)\d\d$/.test(x));
   if(!nums.length)return sen;const ids=cites.flatMap(c=>c[1].split(/\s*,\s*/).map(Number));
-  const ok=nums.some(n=>ids.some(i=>src[i-1]&&src[i-1].includes(n)));
+  const ok=nums.some(n=>ids.some(i=>src[i-1]&&hasNum(src[i-1],n)));
   return ok?sen:sen.replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g,'[$1?]')}).join(' ')}
 const pageDate=t=>{const m=String(t||'').slice(0,3000).match(/(?:updated|last updated|published|posted|প্রকাশিত|হালনাগাদ)[:\s]*(?:on\s+)?([A-Z][a-z]{2,8}\.? \d{1,2},? \d{4}|\d{4}-\d{2}-\d{2}|\d{1,2} [A-Z][a-z]{2,8}\.? \d{4})/i);if(!m)return null;const d=Date.parse(m[1]);return isNaN(d)||d>Date.now()+864e5?null:d};
 const safeUrl=u=>/^https?:\/\//i.test(String(u||''))?u:'';
@@ -734,13 +742,22 @@ let libFp=undefined;
 async function sealed(full){const all=full||!useIDB;if(!S.lock)return JSON.stringify(all?S:withoutLib(S));
  for(const p of S.providers){if(!p.key)continue;if(!pinKey)continue;const c=encCache.get(p.key);if(c&&c.k===pinKey){p.keyEnc=c.e;continue}p.keyEnc=await encStr(pinKey,p.key);encCache.set(p.key,{k:pinKey,e:p.keyEnc})}
  const keyRep=(k,v)=>k==='key'&&typeof v==='string'?undefined:v;
- if(all)return JSON.stringify(S,keyRep);
+ if(all){const {chats:c0,library:l0,chatsEnc:x0,libEnc:y0,...r0}=S;return JSON.stringify(pinKey?{...r0,chats:[],library:[],chatsEnc:await encStr(pinKey,JSON.stringify(c0)),libEnc:await encStr(pinKey,JSON.stringify(l0))}:S,keyRep)}
  const {chats,...rest}=withoutLib(S);
  const out=pinKey?{...rest,chats:[],chatsEnc:await encStr(pinKey,JSON.stringify(chats))}:{...rest,chats};
  return JSON.stringify(out,keyRep)}
 const libBlob=async()=>S.lock&&pinKey?JSON.stringify({libEnc:await encStr(pinKey,JSON.stringify(S.library))}):JSON.stringify(S.library);
 let pendingLibEnc=null;
 async function openEnc(k){if(S.chatsEnc){S.chats=JSON.parse(await decStr(k,S.chatsEnc));delete S.chatsEnc}if(pendingLibEnc){S.library=JSON.parse(await decStr(k,pendingLibEnc));pendingLibEnc=null}}
+async function openFileEnc(o){if(!o.lock){toast('This file is not an MS-@i data file');return null}
+ for(let t=0;t<5;t++){const pin=await dialog({title:'Enter your PIN',text:t?'Wrong PIN — try again.':'Your API keys are locked.',input:'',type:'password',ok:'Unlock'});if(pin===null)return null;
+  try{const k=await deriveKey(pin,o.lock.salt);if(await decStr(k,o.lock.check)!=='ms-ai')throw 0;
+   const st={...o};delete st.chatsEnc;delete st.libEnc;
+   st.chats=o.chatsEnc?JSON.parse(await decStr(k,o.chatsEnc)):(o.chats||[]);
+   st.library=o.libEnc?JSON.parse(await decStr(k,o.libEnc)):(o.library||[]);
+   for(const p of st.providers||[])if(p.keyEnc)p.key=await decStr(k,p.keyEnc);
+   return {st,k}}catch{}}
+ toast('Keys are still locked — enter your PIN to use them');return null}
 async function setPin(){const a=await dialog({title:'Set a PIN',text:'You will enter it once each time MS-@i opens. If you forget it, add your API keys again.',input:'',type:'password',ok:'Next'});if(!a)return false;
  if(a.length<4){toast('Use at least 4 digits');return false}const b=await dialog({title:'Enter the PIN again',input:'',type:'password',ok:'Set PIN'});if(b!==a){toast('PINs do not match');return false}
  const salt=b64(crypto.getRandomValues(new Uint8Array(16)));pinKey=await deriveKey(a,salt);S.lock={salt,check:await encStr(pinKey,'ms-ai')};if(nbHas('biometricSave'))nbCall('biometricSave',{pin:a}).catch(()=>{});await flushSave();toast('API keys are now locked with your PIN');return true}
@@ -762,7 +779,7 @@ function accessOf(status,msg){msg=String(msg||'');
  if(status===402||/insufficient|credit|balance|quota|billing|payment|negative/i.test(msg))return 'credit';
  if(status===429||/rate.?limit|too many requests|temporarily rate-limited|quota exceeded|resource_exhausted/i.test(msg))return 'busy';
  if(status===403||status===404||/not found|does not exist|no access|not available|not allowed|permission|unsupported model|not supported|no endpoints|invalid model|not a valid model/i.test(msg))return 'noaccess';
- if(status===400&&/chat|completion|messages|endpoint/i.test(msg))return 'noaccess';
+ if(status===400&&/chat|completion|messages|endpoint/i.test(msg)&&/model|not found|does not exist/i.test(msg))return 'noaccess';
  if(status>=500||/timed out|overloaded|unavailable|provider returned error|provider stream error/i.test(msg))return 'down';
  return 'unknown'}
 async function probeModel(p,model,signal){const b=trimBase(p.base);const t0=performance.now();let res;
@@ -780,16 +797,22 @@ function noteModelError(p,model,e){const m=String(e.message||'');const st=e.stat
  if(s==='auth'){p.status='bad';p.lastError='Key not valid — make a new key and add it again'}
  if(s==='busy'){const cd=e.retryAfter?Math.min(120,Math.max(5,e.retryAfter))*1000:90000;busyUntil.set(modelKey(p,model),Date.now()+cd);p.access={...(p.access||{}),[model]:{s:'busy',err:m.slice(0,120),at:Date.now()}}}
  if(s==='down'){busyUntil.set(modelKey(p,model),Date.now()+30000)}
- if(s==='noaccess'||s==='credit'){p.access={...(p.access||{}),[model]:{s,err:m.slice(0,120)}};p.models=(p.models||[]).filter(x=>x!==model);for(const t of ['ultra','fast','mini'])if(S.tiers[t]?.pid===p.id&&S.tiers[t].model===model)S.tiers[t]=null;autoAssign();updateModelBtn()}
+ if(s==='noaccess'||s==='credit'){p.access={...(p.access||{}),[model]:{s,err:m.slice(0,120)}};p.models=(p.models||[]).filter(x=>x!==model);pruneTierLists();autoAssign();updateModelBtn()}
  save()}
 function friendlyErr(m){m=String(m||'');if(/^401/.test(m)||/user not found/i.test(m))return 'Your API key is not valid (it was deleted, disabled or mistyped). Make a new key, then add it again in Settings → Connections.';
  if(/^402/.test(m)||/insufficient credit|balance/i.test(m))return 'This model needs credit on your account. Choose a free model or add credit.';
  if(/^429\b/.test(m)||/rate.?limit|too many requests|temporarily rate-limited|quota exceeded|resource_exhausted/i.test(m))return 'The AI provider is temporarily rate-limited (429). Wait a few seconds and try again, or pick another model in Model Preferences.';return m}
 const REASONING=/(^|[-/:])(o1|o3|o4|r1|qwq)\b|reason|thinking|deepseek-r|-r1|magistral/i;
+// Ultra: 100B+ or a flagship name. Mini: lightweight names or a mid size (1-99B). Fast: everything else (flash, turbo, unsized models)
+const MINI_RE=/(^|[^a-z])(mini|nano|haiku|small|tiny|lite|instant)([^a-z]|$)|(^|[^0-9])[1-9]b([^a-z]|$)|[^0-9.][1-9]\.[0-9]b/i;
+const ULTRA_RE=/opus|ultra|\bpro\b|405b|(^|[^0-9.])[1-9][0-9]{2,}b\b|large|maverick|command-a|command-r-plus|sonnet|gpt-5(?![.-]?(mini|nano))|o3\b|o1\b|gemini-2\.5-pro|grok-[34]/i;
+const NONCHAT_RE=/embed|rerank|tts|whisper|dall|image|audio|moderation|realtime|transcribe|guard|translate|vision-preview|sora|veo|imagen|\bbge\b|\bgte\b|\be5\b/i;
+const MID_RE=/(^|[^0-9.])([1-9]|[1-9][0-9])b([^a-z]|$)|[^0-9.][1-9]\.[0-9]b/i;
+function tierOf(m){m=String(m||'');if(NONCHAT_RE.test(m))return 'other';if(MINI_RE.test(m))return 'mini';if(ULTRA_RE.test(m))return 'ultra';return MID_RE.test(m)?'mini':'fast'}
 const VOICE_GOOD=[[/gpt-4o(?!-mini)|gpt-4\.1(?!-nano)|gpt-5(?!-nano)/i,3],[/claude.*(sonnet|haiku)/i,3],[/gemini.*(flash|pro)/i,3],[/llama-?(3\.3|4)|llama.*70b/i,2],[/deepseek-(chat|v3)|qwen.*(72b|max|plus|3)|mistral-(large|medium|small)|grok|kimi|glm/i,2],[/mini|flash|turbo|haiku|instant|lite/i,1]];
 // Live Voice uses the best fast model among everything that works on your keys — not a fixed model
 function voiceModel(){let best=null,bs=-1e9;
- for(const p of provs('model'))for(const m of p.models||[]){if(REASONING.test(m)||NOT_CHAT.test(m))continue;const a=p.access?.[m];if(a&&a.s!=='ok'&&a.s!=='busy')continue;
+ for(const p of provs('model'))for(const m of p.models||[]){if(REASONING.test(m)||NOT_CHAT.test(m))continue;const a=p.access?.[m];if(a&&a.s!=='ok'&&a.s!=='busy'&&a.s!=='listed')continue;
   let q=0;for(const [re,w] of VOICE_GOOD)if(re.test(m)){q=w;break}const ms=a?.ms||2500;const sc=q*1.2-ms/1200-(/:free$/.test(m)?.4:0)-(a?.s==='listed'?.8:0);if(sc>bs){bs=sc;best={p,model:m}}}
  return best||tierOrder('fast')[0]||null}
 
@@ -806,11 +829,12 @@ function sayUtter(text){if(nbHas('speak'))return nbCall('speak',{text,lang:/[ঀ
  speechSynthesis.speak(u)})}
 async function pumpSay(){if(sayBusy)return;sayBusy=true;while(sayQ.length&&speaking){await sayUtter(sayQ.shift())}sayBusy=false;if(!sayQ.length&&speaking&&sayDone){const f=sayDone;sayDone=null;speaking=false;f()}}
 function paintSpk(){const on=!!speaking;document.querySelectorAll('[data-act="speak"]').forEach(b=>{b.classList.toggle('spk-on',on);b.setAttribute('aria-pressed',String(on));b.setAttribute('aria-label',on?'Stop reading':'Read aloud')})}
-function stopSpeak(){speaking=false;sayQ=[];sayDone=null;paintSpk();if(nbHas('stopSpeak'))nbCall('stopSpeak').catch(()=>{});try{speechSynthesis.cancel()}catch{}if(audioEl){audioEl.pause();audioEl=null}}
+let audioUrl=null,ttsCtl=null;
+function stopSpeak(){speaking=false;sayQ=[];sayDone=null;paintSpk();if(nbHas('stopSpeak'))nbCall('stopSpeak').catch(()=>{});try{speechSynthesis.cancel()}catch{}if(ttsCtl){ttsCtl.abort();ttsCtl=null}if(audioUrl){URL.revokeObjectURL(audioUrl);audioUrl=null}if(audioEl){audioEl.pause();audioEl=null}}
 const splitSay=t=>(t.match(/[^.!?।\n]{1,220}[.!?।]*/g)||[t]).map(x=>x.trim()).filter(Boolean);
 async function speak(text,onEnd){stopSpeak();if(!text){onEnd&&onEnd();return}speaking=true;paintSpk();
  const vp=provs('voice').find(p=>p.format==='openai-tts'&&p.key);
- if(vp){try{const res=await xf(trimBase(vp.base)+'/audio/speech',{method:'POST',headers:{'content-type':'application/json',Authorization:'Bearer '+vp.key},body:JSON.stringify({model:vp.model||'tts-1',voice:vp.voice||'alloy',input:text.slice(0,4000)})},60000);if(!res.ok)await okj(res);if(!speaking)return;const url=URL.createObjectURL(await res.blob());audioEl=new Audio(url);audioEl.onended=()=>{speaking=false;paintSpk();onEnd&&onEnd()};audioEl.onerror=()=>{speaking=false;paintSpk();onEnd&&onEnd()};await audioEl.play();return}catch(e){log('Voice API failed: '+e.message,'e')}}
+ if(vp){const tc=new AbortController();ttsCtl=tc;try{const res=await xf(trimBase(vp.base)+'/audio/speech',{method:'POST',headers:{'content-type':'application/json',Authorization:'Bearer '+vp.key},body:JSON.stringify({model:vp.model||'tts-1',voice:vp.voice||'alloy',input:text.slice(0,4000)})},60000,tc.signal);if(!res.ok)await okj(res);if(!speaking)return;const url=URL.createObjectURL(await res.blob());audioUrl=url;audioEl=new Audio(url);audioEl.onended=()=>{URL.revokeObjectURL(url);audioUrl=null;speaking=false;paintSpk();onEnd&&onEnd()};audioEl.onerror=()=>{URL.revokeObjectURL(url);audioUrl=null;speaking=false;paintSpk();onEnd&&onEnd()};await audioEl.play();return}catch(e){if(audioUrl){URL.revokeObjectURL(audioUrl);audioUrl=null}if(e.name==='AbortError'||!speaking)return;log('Voice API failed: '+e.message,'e')}}
  if(!('speechSynthesis' in window)&&!nbHas('speak')){speaking=false;toast('Read aloud is not available on this device');onEnd&&onEnd();return}
  await wait(80);if(!speaking)return;try{speechSynthesis.resume()}catch{}
  sayQ=splitSay(text);sayDone=()=>{paintSpk();onEnd&&onEnd()};pumpSay()}
@@ -841,7 +865,7 @@ const fsOK=()=>'showOpenFilePicker' in window;
 async function fileInit(){if(nbHas('saveFile')){fileState=S.fileOff?'off':'on';return}if(!fsOK()){fileState='unsupported';return}try{fileH=await idb.get('fileHandle')}catch{fileH=null}if(!fileH){fileState='off';return}
  try{fileState=(await fileH.queryPermission({mode:'readwrite'}))==='granted'?'on':'paused'}catch{fileState='paused'}}
 let fileLast='';
-function fileSave(data){if(fileState!=='on'||!(fileH||nbHas('saveFile'))||!data||data===fileLast)return;clearTimeout(fileT);fileT=setTimeout(async()=>{try{
+function fileSave(data){if(S.chatsEnc||pendingLibEnc)return;if(fileState!=='on'||!(fileH||nbHas('saveFile'))||!data||data===fileLast)return;clearTimeout(fileT);fileT=setTimeout(async()=>{try{
   if(!fileH){await nbCall('saveFile',{name:'MS-ai-data.json',mime:'application/json',overwrite:true,data:'{"app":"MS-@i","v":1,"saved":"'+new Date().toISOString()+'","state":'+data+'}'});fileLast=data;S.fileSavedAt=S.lastBackup=Date.now();return}
   const w=await fileH.createWritable();await w.write('{"app":"MS-@i","v":1,"saved":"'+new Date().toISOString()+'","state":'+data+'}');await w.close();fileLast=data;S.fileSavedAt=S.lastBackup=Date.now()}catch(e){if(fileH)fileState='paused';log('Save to file: '+e.message,'e');if(!fileH)toast('Could not save the file')}},1200)}
 async function fileResume(){if(!fileH)return false;try{if((await fileH.requestPermission({mode:'readwrite'}))==='granted'){fileState='on';await flushSave();return true}}catch(e){log('File permission: '+e.message,'e')}return false}
@@ -854,7 +878,11 @@ async function fileConnect(mode){if(nbHas('saveFile')){S.fileOff=false;fileState
     [h]=await showOpenFilePicker({types:[{description:'MS-@i data',accept:{'application/json':['.json']}}]})}}
   else{[h]=await showOpenFilePicker({types:[{description:'MS-@i data',accept:{'application/json':['.json']}}]});
    const txt=await (await h.getFile()).text();let d=null;try{d=JSON.parse(txt)}catch{}
-   if(d?.state?.chats&&await dialog({title:'Load data from this file?',text:'Chats, notes, skills and API keys from the file will replace what is on this phone.',ok:'Load'})){const o=d.state;S={...structuredClone(DEF),...o,settings:{...DEF.settings,...(o.settings||{})},usage:{...DEF.usage,...(o.usage||{})},tiers:{...DEF.tiers,...(o.tiers||{})}};applyTheme();await unlockKeys();renderThread();updateModelBtn();updateGlobe()}else if(d&&!d.state?.chats){toast('This file is not an MS-@i data file');return}}
+   if(!d?.state?.chats){toast('This file is not an MS-@i data file');return}
+   const o=d.state;if(S.lock&&o.lock?.salt!==S.lock.salt){toast('Wrong PIN — try again.');return}
+   if(!await dialog({title:'Load data from this file?',text:'Chats, notes, skills and API keys from the file will replace what is on this phone.',ok:'Load'}))return;
+   let st=o,k=null;if(o.chatsEnc||o.libEnc){const r=await openFileEnc(o);if(!r)return;st=r.st;k=r.k}
+   S={...structuredClone(DEF),...st,settings:{...DEF.settings,...(st.settings||{})},usage:{...DEF.usage,...(st.usage||{})},tiers:{...DEF.tiers,...(st.tiers||{})}};pruneTierLists();if(k)pinKey=k;applyTheme();await unlockKeys();renderThread();updateModelBtn();updateGlobe()}
   if((await h.requestPermission({mode:'readwrite'}))!=='granted'){toast('Permission was not given');return}
   fileH=h;fileState='on';await idb.set('fileHandle',h);await flushSave();toast('Saving to '+h.name)}
  catch(e){if(e.name!=='AbortError'){log('Save to file: '+e.message,'e');toast('Could not use that file: '+e.message)}}}
@@ -863,14 +891,14 @@ async function fileStop(){fileH=null;S.fileOff=true;save();fileState=(fsOK()||nb
 /* ============ curl commands for custom APIs ============ */
 function parseCurl(cmd){const s=cmd.replace(/\\\r?\n/g,' ');const t=[];let cur='',q=null,has=false;
  for(let i=0;i<s.length;i++){const ch=s[i];if(q){if(ch===q)q=null;else if(ch==='\\'&&q==='"'&&i+1<s.length){cur+=s[++i]}else cur+=ch}else if(ch==='"'||ch==="'"){q=ch;has=true}else if(/\s/.test(ch)){if(cur||has){t.push(cur);cur='';has=false}}else cur+=ch}
- if(cur||has)t.push(cur);if(!/^curl$/i.test(t[0]||''))return null;
- let url='',method='',headers={},body=null,get=false;
- for(let i=1;i<t.length;i++){const a=t[i];
+ if(cur||has)t.push(cur);if(!/^curl(\.exe)?$/i.test(t[0]||''))return null;t.splice(0,t.length,...t.flatMap(a=>{const m=a.match(/^(--(?:request|url|header|data|data-raw|data-binary|data-urlencode|json))=([\s\S]*)$/);return m?[m[1],m[2]]:[a]}));
+ let url='',method='',headers={},body=null,get=false,unsupported=false;
+ for(let i=1;i<t.length;i++){const a=t[i];if(/^(-F|--form|-T|--upload-file)$/.test(a)||/^-[FT]./.test(a)||/^-d@/.test(a)||(/^(-d|--data|--data-raw|--data-binary|--data-urlencode)$/.test(a)&&String(t[i+1]||'').startsWith('@'))){unsupported=true;continue}
   if(a==='-X'||a==='--request')method=t[++i];else if(a==='-H'||a==='--header'){const h=t[++i]||'';const k=h.indexOf(':');if(k>0)headers[h.slice(0,k).trim()]=h.slice(k+1).trim()}
   else if(/^(-d|--data|--data-raw|--data-binary|--data-urlencode)$/.test(a))body=(body?body+'&':'')+t[++i];else if(a==='--json'){body=t[++i];headers['Content-Type']=headers['Content-Type']||'application/json'}
   else if(a==='-u'||a==='--user')headers.Authorization='Basic '+btoa(unescape(encodeURIComponent(t[++i])));else if(a==='--url')url=t[++i];else if(a==='-G'||a==='--get')get=true;
   else if(/^-X./.test(a))method=a.slice(2);else if(/^-H./.test(a)){const h=a.slice(2);const k=h.indexOf(':');if(k>0)headers[h.slice(0,k).trim()]=h.slice(k+1).trim()}else if(/^https?:\/\//i.test(a))url=a}
- if(!url)return null;if(get&&body){url+=(url.includes('?')?'&':'?')+body;body=null}
+ if(unsupported)return {unsupported:true};if(!url)return null;if(get&&body){url+=(url.includes('?')?'&':'?')+body;body=null}
  return {method:(method||(body?'POST':'GET')).toUpperCase(),url,headers,body}}
 function curlReq(p,vars,signal,ms=25000){const fill=x=>String(x||'').replace(/\{(q|url|key)\}/g,(m,k)=>k==='key'?(p.key||''):k==='url'?vars.url:vars.q);
  const enc=(x,k)=>String(x||'').replace(/\{(q|url|key)\}/g,(m,n)=>encodeURIComponent(n==='key'?(p.key||''):vars[n]||''));
@@ -933,13 +961,13 @@ function handleIntent(d){const a=d.action||'';closeAllPages();closeSheet();
 function shareSheet(d){const txt=(d.text||'').trim(),url=safeUrl(d.url||(txt.match(/https?:\/\/\S+/)||[])[0]||''),img=d.image||'';
  openSheet(`<p class="sh-t">${url?esc(dom(url)):img?'Image':'Shared text'}</p>${img?`<img src="${esc(img)}" alt="" style="max-height:160px;border-radius:12px;display:block;margin:0 auto 12px">`:''}${txt&&!url?`<div class="card" style="font-size:calc(14px*var(--k));color:var(--tx2);max-height:120px;overflow:auto">${esc(txt.slice(0,600))}</div>`:''}
  <button class="mi" data-s="sum">${ic('doc')} Summarize</button><button class="mi" data-s="ex">${ic('spark')} Explain</button><button class="mi" data-s="ask">${ic('chat')} Ask about it</button>`,s=>{
- s.querySelectorAll('[data-s]').forEach(b=>b.onclick=async()=>{closeSheet();const k=b.dataset.s;newChat();
+ s.querySelectorAll('[data-s]').forEach(b=>b.onclick=async()=>{closeSheet();const k=b.dataset.s;if(!txt&&!url&&!img)return;newChat();
   const atts=img?[{kind:'img',name:'shared.jpg',data:img}]:[];let body=txt;
   if(url){toast('Reading the page…');const page=await fetchPageText(url);body=`${txt&&txt!==url?txt+'\n':''}Link: ${url}\n\n${page?page.slice(0,12000):'(The page could not be read — use what you know or say so.)'}`}
   const ask={sum:'Summarize this clearly:',tr:'Translate this (Bangla ↔ English):',ex:'Explain this simply:',ask:''}[k];
   if(k==='ask'){inp.value=body?`${body.slice(0,3000)}\n\n`:'';inp.dispatchEvent(new Event('input'));atts.forEach(a=>window.__addAtt?.(a));inp.focus();return}
-  send(`${ask}${body?'\n\n'+body:''}`.trim()||ask,atts)})})}
-async function fetchPageText(url){const cp=provs('crawl')[0];try{if(cp){const t=await readPage(cp,url);if(t)return t.replace(/\s+/g,' ')}}catch{}
+  send(`${ask}${body?'\n\n'+body:''}`.trim()||ask,atts,{share:true})})})}
+async function fetchPageText(url){if(!S.settings.crawl)return '';const cp=provs('crawl')[0];try{if(cp){const t=await readPage(cp,url);if(t)return t.replace(/\s+/g,' ')}}catch{}
  try{const r=await xf(url,{},20000);if(!r.ok)return '';const h=await r.text();return h.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<nav[\s\S]*?<\/nav>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/\s+/g,' ').trim()}catch{return ''}}
 
 /* ============ memory: what MS-@i should know about you ============ */
@@ -966,9 +994,9 @@ function captureMemory(text){const m=text.match(MEM_RE);if(!m)return;if(upsertMe
 
 /* ============ library: your own files, searched on the phone ============ */
 const LIB_MAX=2500000;
-const libTok=s=>(s||'').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w=>w.length>2);
+const libTok=s=>(s||'').toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(w=>w.length>2);
 function chunkText(t){const out=[];const clean=t.replace(/\r/g,'').replace(/[ \t]+/g,' ');let i=0;while(i<clean.length&&out.length<1200){let j=Math.min(clean.length,i+1200);const cut=clean.lastIndexOf('\n',j);if(cut>i+600)j=cut;out.push(clean.slice(i,j).trim());i=j-120>i?j-120:j}return out.filter(Boolean)}
-async function addLibraryFiles(files){let added=0;for(const f of files){try{const t=/\.pdf$/i.test(f.name)?await pdfText(f):await f.text();if(!t.trim()){toast('No readable text in '+f.name);continue}
+async function addLibraryFiles(files){let added=0;for(const f of files){try{const t=/\.pdf$/i.test(f.name)?await pdfText(f):await f.text();if(!t.replace(/\[Page \d+\]/g,'').trim()){toast('No readable text in '+f.name);continue}
   const size=S.library.reduce((a,d)=>a+d.chunks.join('').length,0);if(size+t.length>LIB_MAX){toast('Library is full — remove a file first');break}
   S.library.unshift({id:uid(),name:f.name,added:Date.now(),chars:t.length,chunks:chunkText(t)});added++}catch(e){toast('Could not read '+f.name);log('Library: '+e.message,'e')}}
  if(added){save();toast(`Added ${added} file${added>1?'s':''} to your library`)}}
@@ -979,9 +1007,9 @@ function searchLibrary(q,max=4){if(S.settings.libOn===false||!S.library.length)r
  return scored.map(x=>({name:x.d.name,part:x.i+1,text:x.c}))}
 
 /* ============ daily brief ============ */
-async function runBrief(){const tp=S.brief.topics.filter(Boolean);if(!tp.length){openPage('brief',true);toast('Add a topic first');return}
+async function runBrief(){if(!navigator.onLine){toast('You’re offline — check your internet');return}const tp=S.brief.topics.filter(Boolean);if(!tp.length){openPage('brief',true);toast('Add a topic first');return}
  if(!provs('search').length){addApi({title:'Add a search API',hint:'Daily Brief needs a search API — for example Tavily, Serper or Exa.',onDone:p=>{if(p.type==='search')runBrief()}});return}
- closeAllPages();newChat();S.brief.last=Date.now();save();
+ closeAllPages();newChat();save();
  const bn=S.settings.lang==='bn';const q=`${bn?'আজকের সংক্ষিপ্ত খবর':'Today’s brief'} (${new Date().toLocaleDateString()}): ${tp.join(' · ')}`;
  send(q,[],{web:true,queriesN:Math.min(6,tp.length*2),brief:tp})}
 
@@ -1011,7 +1039,7 @@ const BN={
 'New Chat':'নতুন চ্যাট','Chat History':'চ্যাট হিস্ট্রি','Saved Items':'সেভ করা আইটেম','Settings':'সেটিংস','Recent':'সাম্প্রতিক','RECENT':'সাম্প্রতিক','PINNED':'পিন করা',
 'Upload Image':'ছবি আপলোড','Upload File':'ফাইল আপলোড','Live Voice Conversation':'লাইভ ভয়েস কথোপকথন','Deep Research':'ডিপ রিসার্চ','Deep research':'ডিপ রিসার্চ','On':'চালু','Off':'বন্ধ',
 'Web Search':'ওয়েব সার্চ','Web search':'ওয়েব সার্চ','Search APIs':'সার্চ API','Web search on — every message searches':'ওয়েব সার্চ চালু — প্রতিটি মেসেজে সার্চ হবে','Web search off':'ওয়েব সার্চ বন্ধ','Deep Research on for next message':'পরের মেসেজে ডিপ রিসার্চ চালু','Deep Research off':'ডিপ রিসার্চ বন্ধ',
-'Select Model':'মডেল বাছাই করুন','MS-@i Ultra':'MS-@i Ultra','Complex reasoning, vision & files':'জটিল চিন্তা, ছবি ও ফাইল','Instant everyday responses':'দ্রুত দৈনন্দিন উত্তর','Lightweight text model':'হালকা টেক্সট মডেল','Text Only':'শুধু টেক্সট','Not set':'সেট করা নেই','Model Preferences':'মডেল পছন্দ','Assign a model to this tier in Model Preferences':'মডেল পছন্দ থেকে এই স্তরে একটি মডেল দিন',
+'Select Model':'মডেল বাছাই করুন','MS-@i Ultra':'MS-@i Ultra','Complex reasoning, vision & files':'জটিল চিন্তা, ছবি ও ফাইল','Instant everyday responses':'দ্রুত দৈনন্দিন উত্তর','Lightweight text model':'হালকা টেক্সট মডেল','Middle & lightweight models':'মাঝারি ও হালকা মডেল','Text Only':'শুধু টেক্সট','Not set':'সেট করা নেই','Model Preferences':'মডেল পছন্দ','Assign a model to this tier in Model Preferences':'মডেল পছন্দ থেকে এই স্তরে একটি মডেল দিন',
 'Copy':'কপি','Regenerate':'আবার লিখুন','Read aloud':'পড়ে শোনান','Sources':'উৎস','Save':'সেভ করুন','Remove from Saved':'সেভ থেকে সরান','Copy with sources':'উৎসসহ কপি','Copy as plain text':'সাধারণ টেক্সট হিসেবে কপি','Copied':'কপি হয়েছে','Copy failed':'কপি করা যায়নি','Saved':'সেভ হয়েছে','Removed from Saved':'সেভ থেকে সরানো হয়েছে',
 'Thinking...':'ভাবছে...','Planning search':'সার্চের পরিকল্পনা হচ্ছে','Finding gaps':'ঘাটতি খোঁজা হচ্ছে','Stopped':'থামানো হয়েছে','Interrupted':'বাধা পেয়েছে','Network error — check your internet. Some APIs also block calls from a browser (CORS).':'নেটওয়ার্ক সমস্যা — ইন্টারনেট দেখুন। কিছু API ব্রাউজার থেকে কল আটকে দেয় (CORS)।',
 'Research plan':'গবেষণার পরিকল্পনা','About 4–5 minutes. Keep MS-@i open while it works.':'প্রায় ৪–৫ মিনিট লাগবে। কাজ চলার সময় MS-@i খোলা রাখুন।','Start research':'গবেষণা শুরু','Edit plan':'পরিকল্পনা বদলান','Done':'হয়েছে','Cancel':'বাতিল','Stop':'থামান','Continue':'চালিয়ে যান','Try again':'আবার চেষ্টা','Research cancelled.':'গবেষণা বাতিল করা হয়েছে।',
@@ -1019,8 +1047,8 @@ const BN={
 'Paused while MS-@i was in the background':'MS-@i পেছনে থাকায় থেমে ছিল','Interrupted — tap Continue to finish the research':'বাধা পেয়েছে — গবেষণা শেষ করতে "চালিয়ে যান" চাপুন','Edit plan, one section per line':'পরিকল্পনা বদলান, প্রতি লাইনে একটি অংশ',
 'Listening...':'শুনছে...','Speaking...':'বলছে...','Muted':'মিউট','Mic Active':'মাইক চালু','Real-time AI':'রিয়েল-টাইম AI','End':'শেষ','Live Voice':'লাইভ ভয়েস','Mute':'মিউট','Mic blocked':'মাইক বন্ধ আছে','Not supported':'সমর্থিত নয়','Speech needs Chrome on Android.':'ভয়েসের জন্য Android-এ Chrome লাগবে।','Allow microphone access for this page.':'এই পাতাকে মাইক্রোফোন ব্যবহারের অনুমতি দিন।',
 'Speech input is not available on this device':'এই ডিভাইসে ভয়েস ইনপুট পাওয়া যাচ্ছে না','Could not start the mic':'মাইক চালু করা যায়নি','Read aloud not supported':'পড়ে শোনানো সমর্থিত নয়','You’re offline':'আপনি অফলাইনে','You’re offline — check your internet':'আপনি অফলাইনে — ইন্টারনেট দেখুন','Back online':'আবার অনলাইনে',
-'Search conversations...':'কথোপকথন খুঁজুন...','No conversations yet':'এখনো কোনো কথোপকথন নেই','Pin':'পিন করুন','Unpin':'পিন সরান','Rename':'নাম বদলান','Export':'এক্সপোর্ট','Delete':'মুছুন','Rename chat':'চ্যাটের নাম বদলান','Delete chat?':'চ্যাট মুছবেন?',
-'Saved Responses':'সেভ করা উত্তর','My Notes':'আমার নোট','New note':'নতুন নোট','Edit note':'নোট সম্পাদনা','Title':'শিরোনাম','Write something...':'কিছু লিখুন...','Delete this item?':'এটি মুছবেন?','No notes yet — tap + to write one':'এখনো কোনো নোট নেই — লিখতে + চাপুন','Tap the bookmark under any answer to save it here':'যেকোনো উত্তরের নিচে ⋮ থেকে সেভ করুন, এখানে পাবেন',
+'Search conversations...':'কথোপকথন খুঁজুন...','No conversations yet':'এখনো কোনো কথোপকথন নেই','Pin':'পিন করুন','Unpin':'পিন সরান','Rename':'নাম বদলান','Export':'এক্সপোর্ট','Delete':'মুছুন','Rename chat':'চ্যাটের নাম বদলান','Delete chat?':'চ্যাট মুছবেন?','Today':'আজ','Yesterday':'গতকাল','Last week':'গত সপ্তাহ',
+'Saved Responses':'সেভ করা উত্তর','My Notes':'আমার নোট','New note':'নতুন নোট','Edit note':'নোট সম্পাদনা','Title':'শিরোনাম','Write something...':'কিছু লিখুন...','Delete this item?':'এটি মুছবেন?','No notes yet — tap + to write one':'এখনো কোনো নোট নেই — লিখতে + চাপুন','Tap the bookmark under any answer to save it here':'যেকোনো উত্তরের নিচে ⋮ থেকে সেভ করুন, এখানে পাবেন','Open the more menu under any answer and tap Save.':'যেকোনো উত্তরের নিচে ⋮ মেনু খুলে সেভ চাপুন।',
 'GENERAL':'সাধারণ','General':'সাধারণ','AI':'AI','Models':'মডেল','Connections':'সংযোগ','Skills':'স্কিল','Chat':'চ্যাট','SEARCH & VOICE':'সার্চ ও ভয়েস','Search':'সার্চ','Voice':'ভয়েস','DATA':'ডেটা','Privacy':'গোপনীয়তা','Usage':'ব্যবহার','Logs':'লগ','Storage':'স্টোরেজ','About':'সম্পর্কে',
 'Default model, Ultra · Fast · Mini':'ডিফল্ট মডেল, Ultra · Fast · Mini','AI, search & page-reader APIs':'AI, সার্চ ও পেজ-রিডার API','System Instructions, Response Style':'সিস্টেম নির্দেশনা, উত্তরের ধরন','Only when you turn it on':'শুধু আপনি চালু করলে','Sources per answer, page reading':'প্রতি উত্তরে উৎস, পাতা পড়া','Voice Language, Read Aloud':'ভয়েসের ভাষা, পড়ে শোনানো','Stored only on this phone · Backup':'শুধু এই ফোনে রাখা · ব্যাকআপ','Requests, searches, tokens':'রিকোয়েস্ট, সার্চ, টোকেন','Errors and events':'ত্রুটি ও ঘটনা','Space on this phone':'এই ফোনের জায়গা','Version &amp; Licenses':'ভার্সন ও লাইসেন্স','Version & Licenses':'ভার্সন ও লাইসেন্স',
 'THEME':'থিম','Dark':'ডার্ক','Light':'লাইট','System':'সিস্টেম','TEXT SIZE':'লেখার আকার','Small':'ছোট','Medium':'মাঝারি','Large':'বড়','APP LANGUAGE':'অ্যাপের ভাষা','YOUR NAME':'আপনার নাম','Shown on the welcome screen':'স্বাগত পাতায় দেখানো হবে','MS-@i replies in the language you write — Bangla or English.':'আপনি যে ভাষায় লেখেন MS-@i সেই ভাষায় উত্তর দেয় — বাংলা বা ইংরেজি।','System follows your phone’s text size.':'সিস্টেম বাছলে ফোনের লেখার আকার অনুযায়ী চলবে।',
@@ -1045,14 +1073,14 @@ const BN={
 'TOPICS':'বিষয়','No topics yet':'এখনো কোনো বিষয় নেই','e.g. Bangladesh news, AI, Agriculture':'যেমন: বাংলাদেশের খবর, AI, কৃষি','Get today’s brief':'আজকের সংক্ষেপ দেখুন','Every day at':'প্রতিদিন','Daily Brief scheduled':'দৈনিক সংক্ষেপ সেট হয়েছে','Daily Brief off':'দৈনিক সংক্ষেপ বন্ধ','Add a topic first':'আগে একটি বিষয় যোগ করুন',
 'Run check':'পরীক্ষা চালান','Run again':'আবার চালান','Checking…':'পরীক্ষা হচ্ছে…','Storage details':'স্টোরেজের বিস্তারিত','Everything works':'সব ঠিক আছে','Fix':'ঠিক করুন','Internet':'ইন্টারনেট','Saving on this phone':'এই ফোনে সেভ','Native app features':'নেটিভ অ্যাপ ফিচার','Recent backup':'সাম্প্রতিক ব্যাকআপ','Voice input':'ভয়েস ইনপুট','AI connected':'AI যুক্ত',
 'Turn on mobile data or Wi-Fi':'মোবাইল ডেটা বা Wi-Fi চালু করুন','Open MS-@i as its own app or window':'MS-@i নিজের অ্যাপ বা উইন্ডোতে খুলুন','Running in the browser':'ব্রাউজারে চলছে','MS-@i app':'MS-@i অ্যাপ','Info':'তথ্য','Runs in the browser — share, assistant and background work need the MS-@i app':'ব্রাউজারে চলছে — শেয়ার, অ্যাসিস্ট্যান্ট ও ব্যাকগ্রাউন্ড কাজের জন্য MS-@i অ্যাপ লাগবে','Settings → Save to a file → Resume':'সেটিংস → ফাইলে সেভ → আবার শুরু','Settings → Save to a file → Start a new file':'সেটিংস → ফাইলে সেভ → নতুন ফাইল','Settings → Privacy → Export':'সেটিংস → গোপনীয়তা → এক্সপোর্ট','Not available on this device':'Android-এ Chrome ব্যবহার করুন','Settings → Connections → Connect API':'সেটিংস → সংযোগ → API যুক্ত করুন','No model works — tap Test in Connections':'কোনো মডেল চলছে না — সংযোগে পরীক্ষা চাপুন','Tap Test in Connections':'সংযোগে পরীক্ষা চাপুন',
-'Shared text':'শেয়ার করা লেখা','Image':'ছবি','Explain':'ব্যাখ্যা','Ask about it':'এটা নিয়ে প্রশ্ন','Reading the page…':'পাতা পড়া হচ্ছে…','Saved to your phone':'ফোনে সেভ হয়েছে','Back up your data — Settings → Save to a file on this phone':'ডেটার ব্যাকআপ নিন — সেটিংস → ফোনের একটি ফাইলে সেভ','Deep Research finished':'ডিপ রিসার্চ শেষ','Deep Research stopped':'ডিপ রিসার্চ থেমেছে','Daily Brief needs a search API — for example Tavily, Serper or Exa.':'দৈনিক সংক্ষেপের জন্য একটি সার্চ API লাগবে — যেমন Tavily, Serper বা Exa।','Set a PIN':'PIN সেট করুন','You will enter it once each time MS-@i opens. If you forget it, add your API keys again.':'প্রতিবার MS-@i খোলার সময় একবার দিতে হবে। ভুলে গেলে API কী আবার যোগ করতে হবে।','Next':'পরের ধাপ','Enter the PIN again':'আবার PIN দিন','Set PIN':'PIN সেট করুন','Use at least 4 digits':'অন্তত ৪ অঙ্ক দিন','PINs do not match':'PIN মেলেনি','API keys are now locked with your PIN':'API কী এখন আপনার PIN দিয়ে লক করা','Remove the PIN?':'PIN সরাবেন?','API keys will be stored without encryption.':'API কী এনক্রিপশন ছাড়া রাখা হবে।','PIN removed':'PIN সরানো হয়েছে','Enter your PIN':'আপনার PIN দিন','Wrong PIN — try again.':'ভুল PIN — আবার চেষ্টা করুন।','Your API keys are locked.':'আপনার API কী লক করা আছে।','Unlock':'খুলুন','Forgot PIN':'PIN ভুলে গেছি','Forgot your PIN?':'PIN ভুলে গেছেন?','Your saved API keys will be removed. Chats and settings stay. You can add the keys again.':'সেভ করা API কী মুছে যাবে। চ্যাট ও সেটিংস থাকবে। কী আবার যোগ করতে পারবেন।','Remove keys':'কী মুছুন','Lock API keys with a PIN':'PIN দিয়ে API কী লক করুন','This file is not an MS-@i data file':'এটি MS-@i-এর ডেটা ফাইল নয়','Quick':'দ্রুত','Full':'পূর্ণ','Number not found in this source':'এই উৎসে সংখ্যাটি পাওয়া যায়নি','Save to a file on this phone':'ফোনের একটি ফাইলে সেভ','Save to a file':'ফাইলে সেভ','Paused · tap to resume':'থেমে আছে · চালু করতে চাপুন','Needs a newer Chrome':'নতুন Chrome লাগবে','Start a new file':'নতুন ফাইল শুরু করুন','Use an existing file':'আগের ফাইল ব্যবহার করুন','Resume saving':'আবার সেভ শুরু','Stop saving to file':'ফাইলে সেভ বন্ধ করুন','Save now':'এখনই সেভ','Saving…':'সেভ হচ্ছে…','Paused — Chrome needs your OK again':'থেমে আছে — Chrome আবার অনুমতি চায়','The file holds your API keys — keep it private.':'ফাইলে আপনার API কী আছে — গোপন রাখুন।','Now choose the file':'এবার ফাইলটি বাছুন','Choose file':'ফাইল বাছুন','Load data from this file?':'এই ফাইলের ডেটা আনবেন?','Load':'আনুন','Stopped saving to file':'ফাইলে সেভ বন্ধ হয়েছে','Saving to file again':'আবার ফাইলে সেভ হচ্ছে','Permission was not given':'অনুমতি দেওয়া হয়নি','MS-@i cannot save here':'MS-@i এখানে সেভ করতে পারছে না','Tap Settings → Save to a file on this phone to keep saving':'সেভ চালু রাখতে সেটিংস → ফোনের একটি ফাইলে সেভ চাপুন',
+'Shared text':'শেয়ার করা লেখা','Edit':'সম্পাদনা','Image':'ছবি','Explain':'ব্যাখ্যা','Ask about it':'এটা নিয়ে প্রশ্ন','Reading the page…':'পাতা পড়া হচ্ছে…','Saved to your phone':'ফোনে সেভ হয়েছে','Back up your data — Settings → Save to a file on this phone':'ডেটার ব্যাকআপ নিন — সেটিংস → ফোনের একটি ফাইলে সেভ','Deep Research finished':'ডিপ রিসার্চ শেষ','Deep Research stopped':'ডিপ রিসার্চ থেমেছে','Daily Brief needs a search API — for example Tavily, Serper or Exa.':'দৈনিক সংক্ষেপের জন্য একটি সার্চ API লাগবে — যেমন Tavily, Serper বা Exa।','Set a PIN':'PIN সেট করুন','You will enter it once each time MS-@i opens. If you forget it, add your API keys again.':'প্রতিবার MS-@i খোলার সময় একবার দিতে হবে। ভুলে গেলে API কী আবার যোগ করতে হবে।','Next':'পরের ধাপ','Enter the PIN again':'আবার PIN দিন','Set PIN':'PIN সেট করুন','Use at least 4 digits':'অন্তত ৪ অঙ্ক দিন','PINs do not match':'PIN মেলেনি','API keys are now locked with your PIN':'API কী এখন আপনার PIN দিয়ে লক করা','Remove the PIN?':'PIN সরাবেন?','API keys will be stored without encryption.':'API কী এনক্রিপশন ছাড়া রাখা হবে।','PIN removed':'PIN সরানো হয়েছে','Enter your PIN':'আপনার PIN দিন','Wrong PIN — try again.':'ভুল PIN — আবার চেষ্টা করুন।','Your API keys are locked.':'আপনার API কী লক করা আছে।','Unlock':'খুলুন','Forgot PIN':'PIN ভুলে গেছি','Forgot your PIN?':'PIN ভুলে গেছেন?','Your saved API keys will be removed. Chats and settings stay. You can add the keys again.':'সেভ করা API কী মুছে যাবে। চ্যাট ও সেটিংস থাকবে। কী আবার যোগ করতে পারবেন।','Remove keys':'কী মুছুন','Lock API keys with a PIN':'PIN দিয়ে API কী লক করুন','This file is not an MS-@i data file':'এটি MS-@i-এর ডেটা ফাইল নয়','Quick':'দ্রুত','Full':'পূর্ণ','Number not found in this source':'এই উৎসে সংখ্যাটি পাওয়া যায়নি','Save to a file on this phone':'ফোনের একটি ফাইলে সেভ','Save to a file':'ফাইলে সেভ','Paused · tap to resume':'থেমে আছে · চালু করতে চাপুন','Needs a newer Chrome':'নতুন Chrome লাগবে','Start a new file':'নতুন ফাইল শুরু করুন','Use an existing file':'আগের ফাইল ব্যবহার করুন','Resume saving':'আবার সেভ শুরু','Stop saving to file':'ফাইলে সেভ বন্ধ করুন','Save now':'এখনই সেভ','Saving…':'সেভ হচ্ছে…','Paused — Chrome needs your OK again':'থেমে আছে — Chrome আবার অনুমতি চায়','The file holds your API keys — keep it private.':'ফাইলে আপনার API কী আছে — গোপন রাখুন।','Now choose the file':'এবার ফাইলটি বাছুন','Choose file':'ফাইল বাছুন','Load data from this file?':'এই ফাইলের ডেটা আনবেন?','Load':'আনুন','Stopped saving to file':'ফাইলে সেভ বন্ধ হয়েছে','Saving to file again':'আবার ফাইলে সেভ হচ্ছে','Permission was not given':'অনুমতি দেওয়া হয়নি','MS-@i cannot save here':'MS-@i এখানে সেভ করতে পারছে না','Tap Settings → Save to a file on this phone to keep saving':'সেভ চালু রাখতে সেটিংস → ফোনের একটি ফাইলে সেভ চাপুন',
 'MS-@i keeps everything in this browser. Turn this on to also keep a copy in a file in your phone’s storage — chats, notes, skills, settings and API keys. The file updates by itself after every change. On a new phone, choose the same file to get everything back.':'MS-@i সব কিছু এই ব্রাউজারে রাখে। এটি চালু করলে ফোনের স্টোরেজে একটি ফাইলেও কপি থাকবে — চ্যাট, নোট, স্কিল, সেটিংস ও API কী। প্রতিটি পরিবর্তনের পর ফাইলটি নিজে আপডেট হয়। নতুন ফোনে একই ফাইল বাছলে সব ফিরে আসবে।',
 'This way of opening the file does not allow saving, so keys and chats are lost on refresh. Open MS-@i in Chrome from a web link, or use Settings → Save to a file on this phone.':'এভাবে খুললে সেভ করা যায় না, তাই রিফ্রেশ দিলে কী ও চ্যাট হারিয়ে যায়। Chrome-এ ওয়েব লিংক থেকে MS-@i খুলুন, অথবা সেটিংস → ফোনের একটি ফাইলে সেভ ব্যবহার করুন।',
 'Translating':'অনুবাদ হচ্ছে','Translated to English from the original.':'মূল লেখা থেকে ইংরেজিতে অনুবাদ করা।','Searching wider':'আরও বিস্তৃত সার্চ','Connect an AI first':'আগে একটি AI যুক্ত করুন','Live Voice uses the best fast model from your API keys.':'লাইভ ভয়েস আপনার API কী থেকে সবচেয়ে ভালো দ্রুত মডেল ব্যবহার করে।','No Bangla voice on this phone — install it in Google Text-to-speech':'এই ফোনে বাংলা কণ্ঠ নেই — Google Text-to-speech-এ ইনস্টল করুন','Read aloud is not available on this device':'এই ডিভাইসে পড়ে শোনানো যাচ্ছে না',
-'Your API key is not valid (it was deleted, disabled or mistyped). Make a new key, then add it again in Settings → Connections.':'আপনার API কী বৈধ নয় (মুছে ফেলা, বন্ধ করা বা ভুল লেখা)। নতুন কী বানিয়ে সেটিংস → সংযোগে আবার যোগ করুন।','This model needs credit on your account. Choose a free model or add credit.':'এই মডেলের জন্য অ্যাকাউন্টে ক্রেডিট লাগবে। ফ্রি মডেল বাছুন বা ক্রেডিট যোগ করুন।','The AI provider is temporarily rate-limited (429). Wait a few seconds and try again, or pick another model in Model Preferences.':'AI প্রোভাইডারটি সাময়িকভাবে রেট-লিমিটেড (429)। কয়েক সেকেন্ড পর আবার চেষ্টা করুন, অথবা মডেল পছন্দ থেকে অন্য মডেল বাছুন।','Switching model (rate limited)...':'মডেল পরিবর্তন করা হচ্ছে (রেট লিমিট)...','Trying backup model...':'ব্যাকআপ মডেল চেষ্টা করা হচ্ছে...','Rate limited — retrying shortly...':'রেট লিমিট — একটু পর আবার চেষ্টা করা হচ্ছে...','Key not valid — make a new key and add it again':'কী বৈধ নয় — নতুন কী বানিয়ে আবার যোগ করুন','Could not read that curl command':'curl কমান্ডটি পড়া যায়নি','Put {q} where the search words go, or {url} where the page link goes, in the curl':'curl-এ সার্চের শব্দের জায়গায় {q} বা পাতার লিংকের জায়গায় {url} দিন','Making image...':'ছবি তৈরি হচ্ছে...','Memory updated':'মেমরি আপডেট হয়েছে','API key':'এপিআই কী','cURL command':'cURL কমান্ড','CURL COMMAND':'cURL কমান্ড','Reading the link...':'লিংক পড়া হচ্ছে...','Keys are still locked — enter your PIN to use them':'কী এখনো লক করা — ব্যবহার করতে পিন দিন','Saving to Downloads/MS-@i':'Downloads/MS-@i ফোল্ডারে সেভ হচ্ছে','INSTALL APP':'অ্যাপ ইনস্টল করুন','Install MS-@i App':'MS-@i অ্যাপ ইনস্টল করুন','Install to Home Screen':'হোম স্ক্রিনে যোগ করুন','MS-@i installed':'MS-@i ইনস্টল হয়েছে'};
+'Your API key is not valid (it was deleted, disabled or mistyped). Make a new key, then add it again in Settings → Connections.':'আপনার API কী বৈধ নয় (মুছে ফেলা, বন্ধ করা বা ভুল লেখা)। নতুন কী বানিয়ে সেটিংস → সংযোগে আবার যোগ করুন।','This model needs credit on your account. Choose a free model or add credit.':'এই মডেলের জন্য অ্যাকাউন্টে ক্রেডিট লাগবে। ফ্রি মডেল বাছুন বা ক্রেডিট যোগ করুন।','The AI provider is temporarily rate-limited (429). Wait a few seconds and try again, or pick another model in Model Preferences.':'AI প্রোভাইডারটি সাময়িকভাবে রেট-লিমিটেড (429)। কয়েক সেকেন্ড পর আবার চেষ্টা করুন, অথবা মডেল পছন্দ থেকে অন্য মডেল বাছুন।','Switching model (rate limited)...':'মডেল পরিবর্তন করা হচ্ছে (রেট লিমিট)...','Trying backup model...':'ব্যাকআপ মডেল চেষ্টা করা হচ্ছে...','Rate limited — retrying shortly...':'রেট লিমিট — একটু পর আবার চেষ্টা করা হচ্ছে...','Key not valid — make a new key and add it again':'কী বৈধ নয় — নতুন কী বানিয়ে আবার যোগ করুন','Could not read that curl command':'curl কমান্ডটি পড়া যায়নি','This curl form is not supported':'এই curl ফরম্যাটটি সমর্থিত নয়','Could not save the file':'ফাইলটি সেভ করা যায়নি','Put {q} where the search words go, or {url} where the page link goes, in the curl':'curl-এ সার্চের শব্দের জায়গায় {q} বা পাতার লিংকের জায়গায় {url} দিন','Making image...':'ছবি তৈরি হচ্ছে...','Memory updated':'মেমরি আপডেট হয়েছে','API key':'এপিআই কী','cURL command':'cURL কমান্ড','CURL COMMAND':'cURL কমান্ড','Reading the link...':'লিংক পড়া হচ্ছে...','Keys are still locked — enter your PIN to use them':'কী এখনো লক করা — ব্যবহার করতে পিন দিন','Saving to Downloads/MS-@i':'Downloads/MS-@i ফোল্ডারে সেভ হচ্ছে','INSTALL APP':'অ্যাপ ইনস্টল করুন','Install MS-@i App':'MS-@i অ্যাপ ইনস্টল করুন','Install to Home Screen':'হোম স্ক্রিনে যোগ করুন','MS-@i installed':'MS-@i ইনস্টল হয়েছে','Search model or provider':'মডেল বা প্রোভাইডার খুঁজুন','Free':'ফ্রি','Selected':'নির্বাচিত','Choose ▾':'বাছুন ▾','No models match':'কোনো মডেল মেলেনি','No models yet for this tier. Pick some below.':'এই স্তরে এখনো কোনো মডেল নেই। নিচ থেকে বাছুন।','Model not added: this is not a chat model':'মডেল যোগ হয়নি: এটি চ্যাট মডেল নয়'};
 const bd=x=>String(x).replace(/\d/g,d=>'০১২৩৪৫৬৭৮৯'[d]);
-const BNP=[[/^Added (\d+) files? to your library$/,(m,n)=>`লাইব্রেরিতে ${bd(n)}টি ফাইল যোগ হয়েছে`],[/^(\d+) FILES · ([\d.]+) MB$/,(m,n,z)=>`${bd(n)}টি ফাইল · ${bd(z)} MB`],[/^(\d+)k characters · (.+)$/,(m,n,w)=>`${bd(n)} হাজার অক্ষর · ${w}`],[/^(\d+) things? to fix$/,(m,n)=>`${bd(n)}টি জিনিস ঠিক করতে হবে`],[/^Last brief (.+)$/,(m,w)=>`শেষ সংক্ষেপ ${w}`],[/^Existing: (.+)\. Leave empty to remove\.$/,(m,f)=>`আছে: ${f}। খালি রাখলে ফোল্ডার থেকে সরবে।`],[/^(.+) · part (\d+)$/,(m,n,k)=>`${n} · অংশ ${bd(k)}`],[/^≈ (\d+) min · (\d+) AI calls · (\d+) searches$/,(m,a,b,c)=>`≈ ${bd(a)} মিনিট · ${bd(b)}টি AI কল · ${bd(c)}টি সার্চ`],[/^(.+) · Free$/,(m,n)=>`${n} · ফ্রি`],[/^(\d+) of (\d+) models work$/,(m,a,b)=>`${bd(b)}টির মধ্যে ${bd(a)}টি মডেল চলে`],[/^· (\d+) of (\d+) models work$/,(m,a,b)=>`· ${bd(b)}টির মধ্যে ${bd(a)}টি মডেল চলে`],[/^Checking which models work · (\d+)\/(\d+)$/,(m,a,b)=>`কোন মডেল চলে দেখা হচ্ছে · ${bd(a)}/${bd(b)}`],[/^Checking models (\d+)\/(\d+)$/,(m,a,b)=>`মডেল পরীক্ষা · ${bd(a)}/${bd(b)}`],[/^No model works with this key \((\d+) listed\)(.*)$/,(m,n,r)=>`এই কী দিয়ে কোনো মডেল চলে না (তালিকায় ${bd(n)}টি)${r}`],[/^Last saved (.+)$/,(m,t)=>`শেষ সেভ ${t}`],[/^Saving to (.+)$/,(m,t)=>`${t}-এ সেভ হচ্ছে`],[/^On · (.+)$/,(m,t)=>`চালু · ${t}`],[/^(.+) connected · (\d+) of (\d+) models work$/,(m,n,a,b)=>`${n} যুক্ত হয়েছে · ${bd(b)}টির মধ্যে ${bd(a)}টি মডেল চলে`],
- [/^(\d+) sources?$/,(m,n)=>`${bd(n)}টি উৎস`],[/^Searching (\d+) queries$/,(m,n)=>`${bd(n)}টি সার্চ চলছে`],[/^Reading (\d+) (pages|sources)$/,(m,n,w)=>`${bd(n)}টি ${w==='pages'?'পাতা':'উৎস'} পড়া হচ্ছে`],
+const BNP=[[/^(\d+) days ago$/,(m,n)=>`${bd(n)} দিন আগে`],[/^#(\d+) Selected$/,(m,n)=>`#${bd(n)} নির্বাচিত`],[/^(ULTRA|FAST|MINI) FALLBACK ORDER · first is tried first$/,(m,t)=>`${t} ফলব্যাক ক্রম · প্রথমটি আগে চেষ্টা হয়`],[/^(ULTRA|FAST|MINI) · MODELS FROM ALL CONNECTED PROVIDERS$/,(m,t)=>`${t} · যুক্ত সব প্রোভাইডারের মডেল`],[/^No (ULTRA|FAST|MINI) models match$/,(m,t)=>`কোনো ${t} মডেল মেলেনি`],[/^No (ULTRA|FAST|MINI) models from your connected providers$/,(m,t)=>`আপনার যুক্ত প্রোভাইডারে কোনো ${t} মডেল নেই`],[/^Added to (ULTRA|FAST|MINI)$/,(m,t)=>`${t}-এ যোগ হয়েছে`],[/^(.+) · tried first$/,(m,n)=>`${n} · আগে চেষ্টা হয়`],[/^Added (\d+) files? to your library$/,(m,n)=>`লাইব্রেরিতে ${bd(n)}টি ফাইল যোগ হয়েছে`],[/^(\d+) FILES · ([\d.]+) MB$/,(m,n,z)=>`${bd(n)}টি ফাইল · ${bd(z)} MB`],[/^(\d+)k characters · (.+)$/,(m,n,w)=>`${bd(n)} হাজার অক্ষর · ${w}`],[/^(\d+) things? to fix$/,(m,n)=>`${bd(n)}টি জিনিস ঠিক করতে হবে`],[/^Last brief (.+)$/,(m,w)=>`শেষ সংক্ষেপ ${w}`],[/^Existing: (.+)\. Leave empty to remove\.$/,(m,f)=>`আছে: ${f}। খালি রাখলে ফোল্ডার থেকে সরবে।`],[/^(.+) · part (\d+)$/,(m,n,k)=>`${n} · অংশ ${bd(k)}`],[/^≈ (\d+) min · (\d+) AI calls · (\d+) searches$/,(m,a,b,c)=>`≈ ${bd(a)} মিনিট · ${bd(b)}টি AI কল · ${bd(c)}টি সার্চ`],[/^(.+) · Free$/,(m,n)=>`${n} · ফ্রি`],[/^(\d+) of (\d+) models work$/,(m,a,b)=>`${bd(b)}টির মধ্যে ${bd(a)}টি মডেল চলে`],[/^· (\d+) of (\d+) models work$/,(m,a,b)=>`· ${bd(b)}টির মধ্যে ${bd(a)}টি মডেল চলে`],[/^Checking which models work · (\d+)\/(\d+)$/,(m,a,b)=>`কোন মডেল চলে দেখা হচ্ছে · ${bd(a)}/${bd(b)}`],[/^Checking models (\d+)\/(\d+)$/,(m,a,b)=>`মডেল পরীক্ষা · ${bd(a)}/${bd(b)}`],[/^No model works with this key \((\d+) listed\)(.*)$/,(m,n,r)=>`এই কী দিয়ে কোনো মডেল চলে না (তালিকায় ${bd(n)}টি)${r}`],[/^Last saved (.+)$/,(m,t)=>`শেষ সেভ ${t}`],[/^Saving to (.+)$/,(m,t)=>`${t}-এ সেভ হচ্ছে`],[/^On · (.+)$/,(m,t)=>`চালু · ${t}`],[/^(.+) connected · (\d+) of (\d+) models work$/,(m,n,a,b)=>`${n} যুক্ত হয়েছে · ${bd(b)}টির মধ্যে ${bd(a)}টি মডেল চলে`],
+ [/^(\d+) sources?$/,(m,n)=>`${bd(n)}টি উৎস`],[/^Searching (\d+) queries$/,(m,n)=>`${bd(n)}টি সার্চ চলছে`],[/^Reading (\d+) (pages|sources)$/,(m,n,w)=>`${bd(n)}টি ${w==='pages'?'পাতা':'উৎস'} পড়া হচ্ছে`],[/^Reading (.+)$/,(m,s)=>`${s} পড়া হচ্ছে`],
  [/^Researching: (.+)$/,(m,t)=>`গবেষণা চলছে: ${t}`],[/^Read (\d+) new sources · (\d+) total$/,(m,a,b)=>`${bd(a)}টি নতুন উৎস পড়া হয়েছে · মোট ${bd(b)}টি`],[/^Read (\d+) more sources · (\d+) total$/,(m,a,b)=>`আরও ${bd(a)}টি উৎস পড়া হয়েছে · মোট ${bd(b)}টি`],
  [/^Filling gaps · (\d+) more searches$/,(m,n)=>`ঘাটতি পূরণ · আরও ${bd(n)}টি সার্চ`],[/^Writing (\d+) sections$/,(m,n)=>`${bd(n)}টি অংশ লেখা হচ্ছে`],[/^Wrote (\d+) sections$/,(m,n)=>`${bd(n)}টি অংশ লেখা হয়েছে`],
  [/^(\d+) sources · (\d+)m (\d+)s$/,(m,a,b,c)=>`${bd(a)}টি উৎস · ${bd(b)} মি ${bd(c)} সে`],[/^Welcome to MS-@i(?:, (.+))?$/,(m,n)=>n?`MS-@i-তে স্বাগতম, ${n}`:'MS-@i-তে স্বাগতম'],
@@ -1098,6 +1126,8 @@ const plain=t=>(t||'').replace(/```[\s\S]*?```/g,'').replace(/\[L?\d+(?:,\s*\d+)
 
 /* ============ chats ============ */
 const cur=()=>S.chats.find(c=>c.id===S.cur);
+let editDoc=null;
+function editUser(i){if(busy)busy.abort();const c=cur();const m=c&&c.msgs[i];if(!m)return;editDoc={t:(m.content||'').trim(),d:m.docText||''};const inp=$('#inp');inp.value=m.content||'';c.msgs.splice(i);save();renderThread();inp.focus();inp.dispatchEvent(new Event('input'))}
 function newChat(){S.cur=null;save();renderThread();$('#inp').focus()}
 function openChat(id){S.cur=id;save();closeAllPages();renderThread()}
 function ensureChat(first){let c=cur();if(!c){c={id:uid(),title:first.slice(0,48)||'New chat',pinned:false,created:Date.now(),up:Date.now(),msgs:[]};S.chats.unshift(c);S.cur=c.id}return c}
@@ -1105,16 +1135,16 @@ function renderThread(){const c=cur(),th=$('#thread');
  if(!c||!c.msgs.length){th.innerHTML=`<div class="welcome"><h1>Welcome to MS-@i${S.settings.name?', '+esc(S.settings.name):''}</h1><p>Fast, focused AI chat with smart search, Deep Research &amp; voice.</p></div>`;updateModelBtn();return}
  th.innerHTML=c.msgs.map((m,i)=>msgHTML(m,i,c)).join('');bindMsgs(th);th.scrollTop=th.scrollHeight;updateModelBtn()}
 function msgHTML(m,i,c){
- if(m.role==='user')return `<div class="msg u" data-i="${i}"><div class="b">${m.atts?.length?`<div class="att">${m.atts.map(a=>a.kind==='img'?`<img src="${a.data}" alt="">`:`<span>${esc(a.name)}</span>`).join('')}</div>`:''}${esc(m.content)}</div></div>`;
+ if(m.role==='user')return `<div class="msg u" data-i="${i}"><div class="b">${m.atts?.length?`<div class="att">${m.atts.map(a=>a.kind==='img'?`<img src="${a.data}" alt="">`:`<span>${esc(a.name)}</span>`).join('')}</div>`:''}${esc(m.content)}</div><button class="uedit" data-uedit aria-label="Edit">Edit</button></div>`;
  if(m.job&&m.job.status!=='done')return `<div class="msg a" data-i="${i}">${jobHTML(m)}</div>`;
  const src=m.sources||[];const last=i===c.msgs.length-1;
  return `<div class="msg a" data-i="${i}">
  ${m.status?`<div class="think"><span>${esc(m.status)}</span><span class="dot"></span></div>`:''}
  ${m.genImg?`<img src="${m.genImg}" alt="" style="max-width:100%;border-radius:14px;display:block;margin:4px 0 10px">`:''}<div class="md">${md(m.content||'',src)}${m.streaming?'<span class="caret"></span>':''}</div>
  ${m.error?`<div class="err">${esc(m.error)}</div>`:''}
- ${!m.streaming?`<div class="acts"><button class="ib" data-act="copy" aria-label="Copy">${ic('copy')}</button>${last?`<button class="ib" data-act="regen" aria-label="Regenerate">${ic('regen')}</button>`:''}<button class="ib" data-act="speak" aria-label="Read aloud">${ic('speak')}</button><button class="ib" data-act="more" aria-label="More">${ic('dots','style="transform:rotate(90deg)"')}</button><span class="sp"></span>${src.length?`<button class="srcpill" data-src aria-label="Sources">${ic('globe')}<span>${src.length} source${src.length===1?'':'s'}</span></button>`:''}</div>
+ ${!m.streaming?`<div class="acts"><button class="ib" data-act="copy" aria-label="Copy">${ic('copy')}</button>${last?`<button class="ib" data-act="regen" aria-label="Regenerate">${ic('regen')}</button>`:''}<button class="ib" data-act="speak" aria-label="Read aloud">${ic('speak')}</button><button class="ib" data-act="more" aria-label="More">${ic('dots','style="transform:rotate(90deg)"')}</button><span class="sp"></span>${src.length?`<button class="srcpill" data-src aria-label="Sources"><span class="sstack">${srcStack(src)}</span><span>${src.length} source${src.length===1?'':'s'}</span></button>`:''}</div>
  ${m.model?`<div class="meta">${esc(m.model)}${m.deep?' · Deep Research':''}${m.job?.took?` · ${Math.floor(m.job.took/60000)}m ${Math.round(m.job.took/1000)%60}s`:''}</div>`:''}`:''}</div>`}
-function bindMsgs(root){(root.matches?.('.msg.a')?[root]:root.querySelectorAll('.msg.a')).forEach(el=>{const i=+el.dataset.i;const m=cur().msgs[i];
+function bindMsgs(root){(root.querySelectorAll?.('[data-uedit]')||[]).forEach(b=>b.onclick=()=>editUser(+b.closest('.msg.u').dataset.i));(root.matches?.('.msg.a')?[root]:root.querySelectorAll('.msg.a')).forEach(el=>{const i=+el.dataset.i;const m=cur().msgs[i];
  el.querySelectorAll('[data-src]').forEach(b=>b.onclick=()=>showSources(m));
  el.querySelectorAll('[data-dr]').forEach(b=>b.onclick=()=>drAct(b.dataset.dr,m,el));
  el.querySelectorAll('.cite.lib').forEach(a=>a.onclick=e=>{e.stopPropagation();const x=m.lib?.[+a.dataset.l-1];if(x)openSheet(`<p class="sh-t">${esc(x.name)} · part ${x.part}</p><div class="card" style="font-size:calc(14px*var(--k));color:var(--tx2);white-space:pre-wrap">${esc(x.text)}</div>`)});
@@ -1123,7 +1153,7 @@ function bindMsgs(root){(root.matches?.('.msg.a')?[root]:root.querySelectorAll('
 function updateMsgEl(i){const c=cur();const el=$(`#thread .msg[data-i="${i}"]`);if(!el||!c)return;const t=document.createElement('div');t.innerHTML=msgHTML(c.msgs[i],i,c);const ne=t.firstElementChild;el.replaceWith(ne);bindMsgs(ne);const th=$('#thread');if(th.scrollHeight-th.scrollTop-th.clientHeight<220)th.scrollTop=th.scrollHeight}
 function msgAct(a,m,i,btn){
  if(a==='copy'){copy(m.content.replace(/\[(\d+(?:,\s*\d+)*)\?\]/g,'[$1]')+(m.sources?.length?'\n\nSources:\n'+m.sources.map((s,k)=>`[${k+1}] ${s.title} — ${s.url}`).join('\n'):''));return}
- if(a==='regen'){const c=cur();c.msgs.splice(i,1);const u=c.msgs[i-1];if(u){c.msgs.splice(i-1,1);send(u.content,(u.atts||[]).filter(x=>x.kind==='img'&&x.data),{deep:m.deep})}}
+ if(a==='regen'){const c=cur();c.msgs.splice(i,1);const u=c.msgs[i-1];if(u){c.msgs.splice(i-1,1);send(u.content,(u.atts||[]).filter(x=>x.kind==='img'&&x.data),{deep:m.deep,docText:u.docText})}}
  if(a==='speak'){if(speaking){stopSpeak();return}speak(plain(m.content))}
  if(a==='more'){openSheet(`<button class="mi" id="mSave">${ic('book')} ${m.saved?'Remove from Saved':'Save'}</button><button class="mi" id="mCopyS">${ic('copy')} Copy with sources</button><button class="mi" id="mShare">${ic('up')} Share</button><button class="mi" id="mPdf">${ic('down')} Save as PDF</button><button class="mi" id="mRem">${ic('pin')} Add reminder</button>${m.model?`<div class="note" style="text-align:left;padding:12px 4px 0">${esc(m.model)}${m.deep?' · Deep Research':''}</div>`:''}`,sh=>{sh.querySelector('#mSave').onclick=()=>{closeSheet();msgAct('save',m,i)};sh.querySelector('#mCopyS').onclick=()=>{closeSheet();msgAct('copy',m,i)};
   const q=cur().msgs[i-1]?.content||'';const title=(q||plain(m.content)).replace(/\s+/g,' ').slice(0,70);
@@ -1131,6 +1161,7 @@ function msgAct(a,m,i,btn){
   sh.querySelector('#mPdf').onclick=()=>{closeSheet();exportPDF(m,title)};
   sh.querySelector('#mRem').onclick=async()=>{closeSheet();const d=new Date(Date.now()+36e5-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,16);const at=await dialog({title:'Remind me at',input:d,type:'datetime-local',ok:'Set'});if(at)addReminder(title,plain(m.content).slice(0,300),at)}});return}
  if(a==='save'){if(m.saved){S.saved=S.saved.filter(s=>s.id!==m.saved);m.saved=null;toast('Removed from Saved')}else{const id=uid();const q=cur().msgs[i-1]?.content||'';const x={id,title:q.slice(0,60)||plain(m.content).slice(0,40),content:m.content,sources:(m.sources||[]).map(s=>({title:s.title,url:s.url})),t:Date.now()};S.saved.unshift(x);m.saved=id;toast('Saved')}save();updateMsgEl(i)}}
+function srcStack(src){const seen=new Set();const out=[];for(const s of src){const d=dom(s.url);if(!d||seen.has(d))continue;seen.add(d);out.push(favHTML(s.url));if(out.length>=3)break}return out.join('')||favHTML('')}
 function favHTML(u){const d=dom(u)||'';const L=(d[0]||'?').toUpperCase();return `<span class="fav"><b>${esc(L)}</b>${d?`<img alt="" loading="lazy" referrerpolicy="no-referrer" src="https://${esc(d)}/favicon.ico" onerror="this.remove()">`:''}</span>`}
 function showSources(m){openSheet(`<div class="sh-h"><h3>Sources</h3><button class="ib" style="background:var(--sf);border-radius:50%" id="shx">${ic('x')}</button></div>
  ${m.queries?.length?`<div class="qrow">${m.queries.map(q=>`<span>${esc(q)}</span>`).join('')}</div>`:''}
@@ -1144,7 +1175,7 @@ window.__addAtt=a=>{atts.push(a);renderAtts()};
 inp.addEventListener('input',()=>{drawQA();inp.style.height='auto';inp.style.height=Math.min(150,inp.scrollHeight)+'px';try{localStorage.setItem(KEY+'.draft',inp.value)}catch{}});
 try{inp.value=localStorage.getItem(KEY+'.draft')||''}catch{}
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&matchMedia('(pointer:fine)').matches){e.preventDefault();$('#sendBtn').click()}});
-$('#sendBtn').onclick=()=>{if(busy){busy.abort();return}const t=inp.value.trim();if(!t&&!atts.length)return;if(!navigator.onLine){toast('You’re offline — check your internet');return}send(t,atts,{ui:true});};
+$('#sendBtn').onclick=()=>{if(busy){busy.abort();return}const t=inp.value.trim();if(!t&&!atts.length)return;if(!navigator.onLine){toast('You’re offline — check your internet');return}send(t,atts,{ui:true,docText:editDoc&&editDoc.t===t?editDoc.d:undefined});editDoc=null;};
 addEventListener('offline',()=>toast('You’re offline'));addEventListener('online',()=>toast('Back online'));
 function setBusy(ctrl){busy=ctrl;const b=$('#sendBtn');b.classList.toggle('stop',!!ctrl);b.innerHTML=ctrl?'<svg viewBox="0 0 24 24" width="18" height="18"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg>':ic('up','style="transform:none"').replace(I.up,'<path d="M12 19V5M5 12l7-7 7 7"/>');b.setAttribute('aria-label',ctrl?'Stop generation':'Send')}
 const STYLE={balanced:'',concise:'Be concise: short paragraphs or bullets.',detailed:'Be thorough and well structured with headings where useful.'};
@@ -1153,7 +1184,7 @@ async function makeImage(text,p,signal){const b=trimBase(p.base);
  const j=await okj(await xf(b+'/images/generations',{method:'POST',headers:{'content-type':'application/json',...authH(p)},body:JSON.stringify({model:p.imageModel||'gpt-image-1',prompt:text.slice(0,4000),size:'1024x1024',n:1})},120000,signal));
  const d=j.data?.[0]||{};const url=d.b64_json?'data:image/png;base64,'+d.b64_json:(d.url&&safeUrl(d.url))||'';if(!url)throw new Error('No image came back');return url}
 async function send(text,attachments,opt={}){
- if(text){captureMemory(text);queueMemory(text)}
+ if(text&&!opt.share&&!opt.brief){captureMemory(text);queueMemory(text)}
  const deep=!!text&&(opt.deep??S.settings.deep);
  if(!resolveTier(S.settings.tier)){addApi({title:'Connect your AI',hint:'Paste a key from any AI provider. Base URL only for custom or self-hosted APIs.',onDone:()=>{if(provs('model').length)send(text,attachments,opt)}});return}
  if((deep||(text&&(opt.web||needsSearch(text,false))))&&!provs('search').length){addApi({title:'Add a search API',hint:(deep?'Deep Research':'Web Search')+' needs a search API — for example Tavily, Serper or Exa.',onDone:p=>{if(p.type==='search')send(text,attachments,opt)}});return}
@@ -1164,14 +1195,14 @@ async function send(text,attachments,opt={}){
  if(imgP){const um={id:uid(),role:'user',content:text,t:Date.now()},ia={id:uid(),role:'assistant',content:'',status:'Making image...',t:Date.now()};c.msgs.push(um,ia);c.up=Date.now();save();renderThread();
   try{ia.genImg=await makeImage(text,imgP);ia.content=`Image made with ${imgP.name}.`;ia.model=imgP.name}catch(e){ia.error=String(e.message||e).slice(0,160);log('Image: '+ia.error,'e')}
   finally{ia.status='';save();if(cur()===c)renderThread()}return}
- const um={id:uid(),role:'user',content:text,atts:attachments.map(a=>a.kind==='img'?a:{kind:'doc',name:a.name}),docText:docs.map(d=>`[Attached file: ${d.name}]\n${d.text}`).join('\n\n').slice(0,60000),t:Date.now()};c.msgs.push(um);
+ const um={id:uid(),role:'user',content:text,atts:attachments.map(a=>a.kind==='img'?a:{kind:'doc',name:a.name}),docText:(opt.docText??docs.map(d=>`[Attached file: ${d.name}]\n${d.text}`).join('\n\n')).slice(0,60000),t:Date.now()};c.msgs.push(um);
  const am={id:uid(),role:'assistant',content:'',streaming:!deep,status:deep?'':'Thinking...',deep,t:Date.now()};c.msgs.push(am);c.up=Date.now();
  inp.value='';inp.style.height='auto';drawQA();try{localStorage.removeItem(KEY+'.draft')}catch{}atts=[];renderAtts();
  const hist=c.msgs.slice(0,-1).slice(-16);const histStr=hist.slice(0,-1).slice(-6).map(m=>`${m.role}: ${(m.content||'').slice(0,300)}`).join('\n');
  const ctrl=new AbortController();setBusy(ctrl);
  // Links typed in the message: read those exact pages, so answers come from that site
  const links=[...new Set(((text||'').match(/https?:\/\/[^\s)\]>"']+/g)||[]).map(u=>u.replace(/[.,;:!?]+$/,'')))].slice(0,2);
- if(links.length&&!deep){am.status='Reading the link...';updateMsgEl(c.msgs.length-1);
+ if(links.length&&!deep&&!opt.share){am.status='Reading the link...';updateMsgEl(c.msgs.length-1);
   const pages=await Promise.all(links.map(u=>fetchPageText(u).catch(()=>'')));
   const lctx=links.map((u,i)=>pages[i]&&pages[i].length>40?`[Linked page ${i+1}] ${u}\n${pages[i].slice(0,6000)}`:`[Linked page ${i+1}] ${u}\nThe page could not be read from this device. Say so clearly and do not guess what it contains.`).join('\n\n');
   um.docText=((um.docText||'')+'\n\n'+lctx).trim().slice(0,60000);am.status='Thinking...';updateMsgEl(c.msgs.length-1)}
@@ -1186,7 +1217,7 @@ async function send(text,attachments,opt={}){
   let ctx='';
   const all=allSkills();const recent=hist.slice(-3).map(m=>(m.content||'').slice(0,1500)).join('\n');let picked=pickSkills(text+'\n'+recent,all,2);let full=[];
   const lib=text?searchLibrary(text+' '+recent.slice(-300)):[];if(lib.length){am.lib=lib.map(x=>({name:x.name,part:x.part,text:x.text.slice(0,700)}))}
-  if(text&&(opt.web||needsSearch(text,false))){const r=await research(text,ctrl.signal,status,histStr,pickSkills(text+'\n'+recent,all,6),opt.queriesN||3);if(r.skills)picked=r.skills;full=r.sources;
+  if(text&&(opt.web||needsSearch(text,false))){const r=await research(text,ctrl.signal,status,histStr,pickSkills(text+'\n'+recent,all,6),opt.queriesN||3);if(r.skills)picked=[...new Set([...r.skills,...picked])].slice(0,2);full=r.sources;
    am.sources=r.sources.map(x=>({title:x.title,url:x.url,ts:x.ts||null,trust:x.trust,kind:x.kind,full:!!x.full}));am.queries=r.queries;paint();
    ctx=r.sources.length?`Web search results (retrieved ${new Date().toISOString().slice(0,16).replace('T',' ')} UTC):\n\n`+r.sources.map((s,k)=>`[${k+1}] ${s.title}\nURL: ${s.url}\nSite: ${dom(s.url)} (${s.kind}, trust ${s.trust}/100) · ${s.full?'full page read':'SNIPPET ONLY, not verified from the full page'}${s.ts?`\nPublished: ${new Date(s.ts).toISOString().slice(0,10)}`:'\nPublished: unknown'}\n${(s.text||'').slice(0,1600)}`).join('\n\n'):'Web search returned no usable results.'}
   if(lib.length)ctx=(ctx?ctx+'\n\n':'')+'From the user’s own files (cite as [L1], [L2]…):\n\n'+lib.map((x,k)=>`[L${k+1}] ${x.name} · part ${x.part}\n${x.text}`).join('\n\n');
@@ -1200,7 +1231,7 @@ async function send(text,attachments,opt={}){
   const r=await llm({tier:opt.tier||S.settings.tier,system,messages:msgs,signal:ctrl.signal,onDelta:t=>{am.status='';am.content=t;paint()},onThink:()=>{if(!am.content)status('Thinking...')},onStatus:s=>{if(!am.content)status(s)}});
   am.model=modelLabel(r.pname,r.model);if(!am.content.trim())am.content='_(No answer returned)_';else if(full.length)am.content=verifyCites(am.content,full);
  }catch(e){if(e.name==='AbortError'){am.error=am.content?'':'Stopped'}else{am.error=/Failed to fetch|NetworkError|Network/i.test(e.message)?'Network error — check your internet. Some APIs also block calls from a browser (CORS).':friendlyErr(e.message);log('Answer failed: '+e.message,'e')}}
- finally{am.streaming=false;am.status='';setBusy(null);save();if(cur()===c)renderThread();
+ finally{am.streaming=false;am.status='';if(opt.brief&&!am.error&&!ctrl.signal.aborted&&am.content.trim()&&am.content!=='_(No answer returned)_')S.brief.last=Date.now();setBusy(null);save();if(cur()===c)renderThread();
   if(S.settings.autoRead&&am.content&&!voiceOn)speak(plain(am.content));if(opt.onDone)opt.onDone(am)}}
 
 /* ============ attachments ============ */
@@ -1210,7 +1241,7 @@ $('#fImg').onchange=async e=>{for(const f of e.target.files){try{atts.push({kind
 let pdfjs=null;
 async function pdfText(f){if(!pdfjs){pdfjs=await import(/* @vite-ignore */ 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs');pdfjs.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs'}
  const doc=await pdfjs.getDocument({data:await f.arrayBuffer()}).promise;let out='';for(let p=1;p<=Math.min(doc.numPages,80);p++){const pg=await doc.getPage(p);const tc=await pg.getTextContent();out+=`\n[Page ${p}]\n`+tc.items.map(i=>i.str).join(' ')}return out}
-$('#fDoc').onchange=async e=>{for(const f of e.target.files){const a={kind:'doc',name:f.name,size:f.size,text:''};atts.push(a);renderAtts();try{a.text=/\.pdf$/i.test(f.name)?await pdfText(f):await f.text();if(!a.text.trim())a.text='(No readable text found — the file may be scanned images)';}catch(err){a.text='';atts.splice(atts.indexOf(a),1);toast('Could not read '+f.name);log('File read: '+err.message,'e')}renderAtts()}e.target.value=''};
+$('#fDoc').onchange=async e=>{for(const f of e.target.files){const a={kind:'doc',name:f.name,size:f.size,text:''};atts.push(a);renderAtts();try{a.text=/\.pdf$/i.test(f.name)?await pdfText(f):await f.text();if(!a.text.replace(/\[Page \d+\]/g,'').trim())a.text='(No readable text found — the file may be scanned images)';}catch(err){a.text='';atts.splice(atts.indexOf(a),1);toast('Could not read '+f.name);log('File read: '+err.message,'e')}renderAtts()}e.target.value=''};
 
 /* ============ composer menus ============ */
 $('#plusBtn').onclick=()=>openSheet(`
@@ -1233,7 +1264,7 @@ $('#globeBtn').onclick=e=>{e.stopPropagation();const p=$('#pop');if(p.classList.
 updateGlobe();
 
 /* model sheet */
-const TIERS=[['ultra','MS-@i Ultra','Complex reasoning, vision & files'],['fast','MS-@i Fast','Instant everyday responses'],['mini','MS-@i Mini','Lightweight text model']];
+const TIERS=[['ultra','MS-@i Ultra','Complex reasoning, vision & files'],['fast','MS-@i Fast','Instant everyday responses'],['mini','MS-@i Mini','Middle & lightweight models']];
 function updateModelBtn(){const r=tierRef(S.settings.tier);$('#modelBtn').classList.toggle('on',false);$('#modelBtn').firstChild.textContent=r?{ultra:'Ultra',fast:'Fast',mini:'Mini'}[S.settings.tier]+' ':'Model '}
 $('#modelBtn').onclick=()=>{$('#modelBtn').classList.add('on');openSheet(`<p class="sh-t">Select Model</p>${TIERS.map(([k,n,d])=>{const r=tierRef(k);return `<button class="mopt ${S.settings.tier===k?'sel':''}" data-t="${k}"><span><b>${n}${k==='mini'?'<span class="tag">Text Only</span>':''}</b><small>${r?esc(prettyModel(r.model)):'Not set'}</small></span><span class="rad">${S.settings.tier===k?ic('star','style="width:0"').replace(/.*/,'<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#fff" stroke-width="2.6"><path d="m5 12 5 5 9-10"/></svg>'):''}</span></button>`}).join('')}
  <button class="mi" id="mPrefs" style="height:56px;font-size:calc(17px*var(--k));color:var(--tx2)">Model Preferences <span style="margin-left:auto">→</span></button>`,s=>{
@@ -1301,7 +1332,7 @@ BIND.history=pg=>{let fol='';const folders=()=>[...new Set(S.chats.map(c=>c.fold
  pg.querySelector('#hq').oninput=draw;drawF();draw()};
 
 PAGES.saved=a=>`<div class="ph"><button class="ib" data-back>${ic('back')}</button><h2>Saved Items</h2><span class="mlogo">${LOGO}</span></div><div class="pb" style="position:relative"><div class="tabs"><button data-tab="r" class="${(!a.tab||a.tab==='r')?'on':''}">Saved Responses</button><button data-tab="n" class="${a.tab==='n'?'on':''}">My Notes</button><button data-tab="l" class="${a.tab==='l'?'on':''}">Library</button></div><div id="sl"></div></div><button class="fab" id="fab" aria-label="New note">${ic('plus','style="width:28px;height:28px"')}</button>`;
-BIND.saved=(pg,a)=>{pg.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{a.tab=b.dataset.tab;renderPage()});const fb0=document.getElementById('fab');if(fb0)fb0.style.display=a.tab==='l'?'none':'';if(a.tab==='l'){libTab(pg);return}const L=a.tab==='n'?S.notes:S.saved;pg.querySelector('#sl').innerHTML=!L.length?`<div class="empty">${a.tab==='n'?'No notes yet — tap + to write one':'Tap the bookmark under any answer to save it here'}</div>`:L.map((x,i)=>`<div class="scard" data-i="${i}"><h4>${esc(x.title||'Untitled')}</h4><p>${esc(plain(x.content).slice(0,180))}</p><div class="f"><span>${new Date(x.t).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})}</span><span class="sp"></span><button class="ib" data-c="${i}">${ic('copy')}</button><button class="ib" data-d="${i}">${ic('trash')}</button></div></div>`).join('');
+BIND.saved=(pg,a)=>{pg.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{a.tab=b.dataset.tab;renderPage()});const fb0=document.getElementById('fab');if(fb0)fb0.style.display=a.tab==='l'?'none':'';if(a.tab==='l'){libTab(pg);return}const L=a.tab==='n'?S.notes:S.saved;pg.querySelector('#sl').innerHTML=!L.length?`<div class="empty">${a.tab==='n'?'No notes yet — tap + to write one':'Open the more menu under any answer and tap Save.'}</div>`:L.map((x,i)=>`<div class="scard" data-i="${i}"><h4>${esc(x.title||'Untitled')}</h4><p>${esc(plain(x.content).slice(0,180))}</p><div class="f"><span>${new Date(x.t).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})}</span><span class="sp"></span><button class="ib" data-c="${i}">${ic('copy')}</button><button class="ib" data-d="${i}">${ic('trash')}</button></div></div>`).join('');
  pg.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{a.tab=b.dataset.tab;renderPage()});
  pg.querySelectorAll('[data-c]').forEach(b=>b.onclick=e=>{e.stopPropagation();copy(L[+b.dataset.c].content)});
  pg.querySelectorAll('[data-d]').forEach(b=>b.onclick=async e=>{e.stopPropagation();if(await dialog({title:'Delete this item?',ok:'Delete',danger:true})){const x=L.splice(+b.dataset.d,1)[0];S.chats.forEach(c=>c.msgs.forEach(m=>{if(m.saved===x.id)m.saved=null}));save();renderPage()}});
@@ -1310,15 +1341,45 @@ BIND.saved=(pg,a)=>{pg.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{
 function noteEditor(n){openSheet(`<p class="sh-t">${n?'Edit note':'New note'}</p><div class="fld"><input class="inp" id="nt" placeholder="Title" value="${esc(n?.title||'')}"></div><div class="fld"><textarea class="inp" id="nb" placeholder="Write something...">${esc(n?.content||'')}</textarea></div><button class="btn" id="ns">Save</button>`,s=>{s.querySelector('#ns').onclick=()=>{const t=s.querySelector('#nt').value.trim(),b=s.querySelector('#nb').value.trim();if(!t&&!b)return closeSheet();if(n){n.title=t;n.content=b;n.t=Date.now()}else{const x={id:uid(),title:t,content:b,t:Date.now()};S.notes.unshift(x)}save();closeSheet();pageArg.saved={tab:'n'};renderPage()}})}
 
 PAGES.modelprefs=()=>`${head('Models')}<div class="pb"><div class="fld"><label>DEFAULT</label><div class="seg">${TIERS.map(([k,n])=>`<button data-def="${k}" class="${S.settings.tier===k?'on':''}">${n.replace('MS-@i ','')}</button>`).join('')}</div></div><div id="mb"></div></div>`;
+// Model settings: one tab per tier. Each tab has its own ordered fallback list and a pool of that tier's models from all providers.
+const mpTab=()=>{const t=(pageArg.modelprefs||{}).tab;return TIER_KEYS.includes(t)?t:(S.settings.tier||'ultra')};
+function mpAll(){const seen=new Set(),all=[];for(const p of provs('model'))for(const m of p.models||[]){const k=p.id+'|'+m;if(seen.has(k))continue;seen.add(k);all.push({pid:p.id,m,pname:p.name,free:(p.free||[]).includes(m),tier:tierOf(m)})}return all}
+function mpDrawOrder(mb,t){const L=(S.tierList?.[t]||[]).filter(e=>modelOk(e.pid,e.model));
+ mb.querySelector('#mord').innerHTML=L.length?L.map((e,i)=>{const p=modelOk(e.pid,e.model);return `<div class="skc" style="cursor:default"><span class="t"><b>${i+1}. ${esc(prettyModel(e.model))}</b><small>${esc(p.name)}${i===0?' · tried first':''}</small></span><span style="display:flex;gap:6px;flex-shrink:0"><button class="chip" data-rm="${i}" aria-label="Remove">✕</button></span></div>`}).join(''):'<div class="empty">No models yet for this tier. Pick some below.</div>'}
+function mpDrawPool(mb,t,q){const qq=(q||'').trim().toLowerCase();const L=S.tierList?.[t]||[];
+ const rows=mpAll().filter(o=>o.tier===t&&(!qq||(o.m+' '+o.pname).toLowerCase().includes(qq)));
+ let html='';for(const pid of [...new Set(rows.map(o=>o.pid))]){const g=rows.filter(o=>o.pid===pid);html+=`<div style="font-size:12px;color:var(--tx2);margin:12px 0 6px">${esc(g[0].pname)} · ${g.length}</div>`;
+  for(const o of g){const i=L.findIndex(e=>e.pid===o.pid&&e.model===o.m);html+=`<div class="skc" data-pid="${esc(o.pid)}" data-m="${esc(o.m)}" style="cursor:pointer;${i>=0?'border-color:var(--ac)':''}"><span class="t"><b>${esc(prettyModel(o.m))}</b><small>${esc(o.m)}${o.free?' · Free':''}</small></span>${i>=0?`<span class="st ok">#${i+1} Selected</span>`:''}</div>`}}
+ mb.querySelector('#mpool').innerHTML=html||`<div class="empty">No ${t.toUpperCase()} models${qq?' match':' from your connected providers'}</div>`}
+const mpChanged=(mb,t)=>{pruneTierLists();save();updateModelBtn();mpDrawOrder(mb,t);mpDrawPool(mb,t,mb.querySelector('#mpq').value)};
 BIND.modelprefs=pg=>{pg.querySelectorAll('[data-def]').forEach(b=>b.onclick=()=>{S.settings.tier=b.dataset.def;save();updateModelBtn();renderPage()});
- const mb=pg.querySelector('#mb');const P=provs('model');const opts=P.flatMap(p=>(p.models||[]).map(m=>({pid:p.id,m,label:modelLabel(P.length>1?p.name:'',m)})));
+ const mb=pg.querySelector('#mb');const P=provs('model');
  if(!P.length){mb.innerHTML='<div class="card" style="color:var(--tx2)">No AI connected yet.</div><button class="btn" id="addAi">Connect an AI API</button>';mb.querySelector('#addAi').onclick=()=>addApi({title:'Connect your AI',onDone:()=>renderPage()});return}
- mb.innerHTML=TIERS.map(([k,n,d])=>{const r=S.tiers[k]||{};return `<div class="fld"><label>${n.toUpperCase()} · ${d}</label><select class="inp" data-tier="${k}"><option value="">— Not set —</option>${opts.map((o,i)=>`<option value="${i}" ${r.pid===o.pid&&r.model===o.m?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>`}).join('')+
- `<div class="fld"><label>ADD A MODEL ID MANUALLY</label><div style="display:flex;gap:8px"><select class="inp" id="mp" style="flex:1">${P.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select><input class="inp" id="mm" placeholder="model id" style="flex:1.3" autocapitalize="off" spellcheck="false"></div><button class="btn ghost" id="madd">Add model</button></div>
+ const t=mpTab();const desc=TIERS.find(x=>x[0]===t)[2];
+ mb.innerHTML=`<div class="seg" id="mtabs" style="margin-bottom:14px">${TIERS.map(([k,n])=>`<button data-tab="${k}" class="${k===t?'on':''}">${n.replace('MS-@i ','')}</button>`).join('')}</div>
+ <p class="note" style="margin:0 0 12px">${esc(desc)}</p>
+ <div class="fld"><label>${t.toUpperCase()} FALLBACK ORDER · first is tried first</label><div id="mord"></div></div>
+ <div class="fld"><label>${t.toUpperCase()} · MODELS FROM ALL CONNECTED PROVIDERS</label><input class="inp" id="mpq" placeholder="Search model or provider" autocapitalize="off" spellcheck="false"><div id="mpool" style="margin-top:10px"></div></div>
+ <div class="fld"><label>ADD A MODEL ID MANUALLY</label><div class="qrow" id="mprov" style="margin:0 0 8px">${P.map((p,i)=>`<button class="chip${i?'':' on'}" data-prov="${esc(p.id)}">${esc(p.name)}</button>`).join('')}</div><input class="inp" id="mm" placeholder="model id" autocapitalize="off" spellcheck="false"><button class="btn ghost" id="madd">Add model</button></div>
  <button class="btn ghost" id="auto">Auto-assign</button>`;
- mb.querySelectorAll('[data-tier]').forEach(sl=>sl.onchange=()=>{const o=opts[+sl.value];S.tiers[sl.dataset.tier]=o?{pid:o.pid,model:o.m}:null;save();updateModelBtn();toast('Saved')});
- mb.querySelector('#madd').onclick=()=>{const v=mb.querySelector('#mm').value.trim();if(!v)return;const p=S.providers.find(x=>x.id===mb.querySelector('#mp').value);p.models=[...new Set([...(p.models||[]),v])];save();renderPage()};
- mb.querySelector('#auto').onclick=()=>{S.tiers={ultra:null,fast:null,mini:null};autoAssign();updateModelBtn();renderPage();toast('Assigned')}};
+ mb.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{pageArg.modelprefs={...(pageArg.modelprefs||{}),tab:b.dataset.tab};renderPage()});
+ mpDrawOrder(mb,t);mpDrawPool(mb,t,'');
+ mb.querySelector('#mpq').oninput=e=>mpDrawPool(mb,t,e.target.value);
+ let mpProv=P[0]?.id;mb.querySelector('#mprov').onclick=e=>{const c=e.target.closest('[data-prov]');if(!c)return;mpProv=c.dataset.prov;mb.querySelectorAll('#mprov [data-prov]').forEach(x=>x.classList.toggle('on',x===c))};
+ mb.querySelector('#mpool').onclick=e=>{const r=e.target.closest('[data-pool],[data-pid]');if(!r)return;if(!S.tierList[t])S.tierList[t]=[];const L=S.tierList[t];const pid=r.dataset.pid,m=r.dataset.m;const i=L.findIndex(x=>x.pid===pid&&x.model===m);if(i>=0)L.splice(i,1);else L.push({pid,model:m});mpChanged(mb,t)};
+ mb.querySelector('#mord').onclick=e=>{const b=e.target.closest('[data-rm]');if(!b)return;const L=S.tierList[t]||[];
+  L.splice(+b.dataset.rm,1);
+  mpChanged(mb,t)};
+ // Manual add: one probe; on success the tier is picked by tierOf and the model is appended to that tier's list
+ mb.querySelector('#madd').onclick=async()=>{const v=mb.querySelector('#mm').value.trim();if(!v)return;const p=S.providers.find(x=>x.id===mpProv);if(!p)return;
+  const btn=mb.querySelector('#madd');btn.disabled=true;btn.textContent='Checking…';let r;try{r=await probeModel(p,v)}catch(e){r={s:'unknown',err:e.message}}
+  btn.disabled=false;btn.textContent='Add model';
+  if(r.s!=='ok'){toast('Model not added: '+friendlyErr(r.err||'no answer from the provider'));return}
+  const tier=tierOf(v);if(tier==='other'){toast('Model not added: this is not a chat model');return}
+  p.models=[...new Set([...(p.models||[]),v])];p.access={...(p.access||{}),[v]:{s:'ok',ms:r.ms}};
+  if(!S.tierList[tier])S.tierList[tier]=[];const L=S.tierList[tier];if(!L.some(x=>x.pid===p.id&&x.model===v))L.push({pid:p.id,model:v});
+  pageArg.modelprefs={...(pageArg.modelprefs||{}),tab:tier};pruneTierLists();save();updateModelBtn();toast(`Added to ${tier.toUpperCase()}`);renderPage()};
+ mb.querySelector('#auto').onclick=()=>{S.tierList={ultra:[],fast:[],mini:[]};autoAssign();updateModelBtn();renderPage();toast('Assigned')}};
 
 PAGES.settings=()=>`${head('Settings')}<div class="pb">
  <div class="lbl">GENERAL</div>${row('general','gear','General','')}
@@ -1347,12 +1408,12 @@ PAGES.privacy=()=>{const size=stateSize();return `${head('Privacy')}<div class="
  <div class="row" style="margin-top:8px">${ic('lock')}<span class="t"><b>Lock API keys with a PIN</b></span><button class="tg ${S.lock?'on':''}" id="pin"></button></div><div class="row">${ic('key')}<span class="t"><b>Include API keys in export</b></span><button class="tg" id="ik"></button></div>
  <button class="btn danger" id="ch">Clear chat history</button><button class="btn danger" id="ca">Erase everything</button></div>`};
 BIND.privacy=pg=>{let withKeys=false;pg.querySelector('#pin').onclick=async()=>{if(S.lock)await removePin();else await setPin();renderPage()};pg.querySelector('#ik').onclick=e=>{withKeys=!withKeys;e.currentTarget.classList.toggle('on',withKeys)};
- pg.querySelector('#ex').onclick=()=>{const stripSec=p=>{const o={...p,key:''};delete o.keyEnc;if(o.req&&o.req.headers){const nh={};for(const [k,v] of Object.entries(o.req.headers))nh[k]=/auth|key|token|secret|cookie/i.test(k)?'':v;o.req={...o.req,headers:nh}}return o};const d={app:'MS-@i',v:2,exported:new Date().toISOString(),chats:S.chats,saved:S.saved,notes:S.notes,library:S.library,memory:S.memory,brief:S.brief,quick:S.quick,settings:S.settings,tiers:S.tiers,skills:S.skills,providers:S.providers.map(p=>withKeys?p:stripSec(p))};S.lastBackup=Date.now();save();download(`ms-ai-backup-${new Date().toISOString().slice(0,10)}.json`,JSON.stringify(d,null,1));toast('Backup downloaded')};
+ pg.querySelector('#ex').onclick=()=>{const stripSec=p=>{const o={...p,key:''};delete o.keyEnc;if(o.req&&o.req.headers){const nh={};for(const [k,v] of Object.entries(o.req.headers))nh[k]=/auth|key|token|secret|cookie/i.test(k)?'':v;o.req={...o.req,headers:nh}}return o};const d={app:'MS-@i',v:2,exported:new Date().toISOString(),chats:S.chats,saved:S.saved,notes:S.notes,library:S.library,memory:S.memory,brief:S.brief,quick:S.quick,settings:S.settings,tiers:S.tiers,tierList:S.tierList,skills:S.skills,providers:S.providers.map(p=>withKeys?p:stripSec(p))};S.lastBackup=Date.now();save();download(`ms-ai-backup-${new Date().toISOString().slice(0,10)}.json`,JSON.stringify(d,null,1));toast('Backup downloaded')};
  pg.querySelector('#im').onclick=()=>$('#fImport').click();
  pg.querySelector('#ch').onclick=async()=>{if(await dialog({title:'Clear all chats?',text:'Saved items and notes stay.',ok:'Clear',danger:true})){S.chats=[];S.cur=null;save();toast('History cleared');renderPage()}};
  pg.querySelector('#ca').onclick=async()=>{if(await dialog({title:'Erase everything?',text:'Chats, notes, keys and settings will be removed from this phone.',ok:'Erase',danger:true})){S=structuredClone(DEF);pinKey=null;encCache.clear();fileH=null;fileState='off';idb.set('fileHandle',null).catch(()=>{});if(nbHas('biometricSave'))nbCall('biometricSave',{pin:''}).catch(()=>{});flushSave();applyTheme();toast('Erased from this phone');closeAllPages();renderThread();updateModelBtn();updateGlobe();seedSkills()}}};
-$('#fImport').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{const d0=JSON.parse(await f.text());const d=d0&&d0.state?d0.state:d0;if(!Array.isArray(d.chats))throw new Error('Not an MS-@i backup');const ids=new Set(S.chats.map(c=>c.id));S.chats=[...S.chats,...d.chats.filter(c=>!ids.has(c.id))];S.saved=[...S.saved,...(d.saved||[]).filter(x=>!S.saved.some(y=>y.id===x.id))];S.notes=[...S.notes,...(d.notes||[]).filter(x=>!S.notes.some(y=>y.id===x.id))];
- if(Array.isArray(d.library))S.library=d.library;if(Array.isArray(d.memory))S.memory=[...S.memory,...d.memory.filter(x=>!S.memory.some(y=>y.id===x.id))];if(d.brief)S.brief={...S.brief,...d.brief};if(Array.isArray(d.quick)&&d.quick.length)S.quick=d.quick;for(const p of d.providers||[])if((p.key||p.keyEnc||p.req)&&!S.providers.some(x=>x.id===p.id))S.providers.push(p);for(const k of d.skills||[])if(!S.skills.some(x=>x.url===k.url))S.skills.push(k);if(d.tiers&&!resolveTier('ultra'))S.tiers={...S.tiers,...d.tiers};save();updateModelBtn();toast(`Imported ${d.chats.length} chats`);renderPage()}catch(err){toast('Import failed: '+err.message)}};
+$('#fImport').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{const d0=JSON.parse(await f.text());const d=d0&&d0.state?d0.state:d0;if(!Array.isArray(d.chats))throw new Error('Not an MS-@i backup');const ids=new Set(S.chats.map(c=>c.id));S.chats=[...S.chats,...d.chats.filter(c=>!ids.has(c.id))];const newer=(cur,inc)=>{const out=[...cur];for(const x of inc||[]){const i=out.findIndex(y=>y.id===x.id);if(i<0)out.push(x);else if((x.t||0)>(out[i].t||0))out[i]=x}return out};S.saved=newer(S.saved,d.saved);S.notes=newer(S.notes,d.notes);
+ if(Array.isArray(d.library))S.library=d.library;if(Array.isArray(d.memory))S.memory=[...S.memory,...d.memory.filter(x=>!S.memory.some(y=>y.id===x.id))];if(d.brief)S.brief={...S.brief,...d.brief};if(Array.isArray(d.quick)&&d.quick.length)S.quick=d.quick;for(const p of d.providers||[])if((p.key||p.keyEnc||p.req)&&!S.providers.some(x=>x.id===p.id))S.providers.push(p);for(const k of d.skills||[])if(!S.skills.some(x=>x.url===k.url))S.skills.push(k);if(d.tierList&&!resolveTier('ultra'))S.tierList=d.tierList;else if(d.tiers&&!resolveTier('ultra')){S.tierList=null;S.tiers={...S.tiers,...d.tiers}}pruneTierLists();save();updateModelBtn();toast(`Imported ${d.chats.length} chats`);renderPage()}catch(err){toast('Import failed: '+err.message)}};
 PAGES.about=()=>`${head('About MS-@i')}<div class="pb"><div style="display:grid;place-items:center;margin:26px 0"><div style="width:110px;height:110px;border-radius:28px;background:#161617;display:grid;place-items:center;color:#fff;box-shadow:0 10px 30px rgba(0,0,0,.3)">${LOGO.replace('viewBox','width="72" height="44" viewBox')}</div></div>
  <div class="card"><b>MS-@i</b> · version 2.0</div>
  <div class="card" style="color:var(--tx2);font-size:calc(14px*var(--k))">Licenses: PDF reading by pdf.js (Apache-2.0, Mozilla). Offline bundled font: Hind Siliguri (SIL OFL). Zero ads, zero analytics, zero tracking.</div></div>`;
@@ -1409,18 +1470,18 @@ BIND.keys=pg=>{pg.querySelector('[data-add]').onclick=()=>addApi({onDone:()=>ren
  pg.querySelectorAll('[data-id]').forEach(r=>r.onclick=()=>{const p=S.providers.find(x=>x.id===r.dataset.id);if(p.format!=='curl'){openPage('connect',false,{id:p.id});return}
   openSheet(`<p class="sh-t">${esc(p.name)}</p><div class="card" style="font-size:calc(13.5px*var(--k));color:var(--tx2);word-break:break-all">${esc(p.req.method+' '+p.req.url)}</div><button class="mi" id="pX">${ic('shield')} ${p.enabled===false?'Enable':'Disable'}</button><button class="mi" id="pD" style="color:var(--bad)">${ic('trash')} Remove</button>`,sh=>{sh.querySelector('#pX').onclick=()=>{p.enabled=p.enabled===false;save();closeSheet();renderPage()};sh.querySelector('#pD').onclick=()=>{S.providers=S.providers.filter(x=>x!==p);save();closeSheet();renderPage()}})})};
 async function probeAuth(p){const keep=p.auth;for(const a of ['x-api-key','api-key']){try{await listModels({...p,auth:a});p.auth=a;return true}catch{}}p.auth=keep;return false}
-async function testProv(p,onProg){const t0=performance.now();try{
+async function testProv(p,onProg){const t0=performance.now();let got=null;try{
  if(p.type==='model'){
   if(/^https?:\/\/api\.cohere\.(ai|com)(\/|$)/i.test(trimBase(p.base||''))&&!/\/compatibility\//i.test(p.base)){p.base='https://api.cohere.ai/compatibility/v1';p.format='openai'}
-  try{await listModels(p)}catch(e){if(p.format==='openai'&&/40[13]|unauthori|invalid|not valid/i.test(e.message)&&await probeAuth(p)){}else if(p.probeV1&&!/\/v1$/.test(p.base)){try{await listModels({...p,base:p.base+'/v1'});p.base+='/v1'}catch{throw e}}else if(!(p.models||[]).length)throw e}
-  delete p.probeV1;const r=await quickAccess(p);
+  try{got=await listModels(p)}catch(e){if(p.format==='openai'&&/40[13]|unauthori|invalid|not valid/i.test(e.message)&&await probeAuth(p)){}else if(p.probeV1&&!/\/v1$/.test(p.base)){try{got=await listModels({...p,base:p.base+'/v1'});p.base+='/v1'}catch{throw e}}else if(!(p.models||[]).length)throw e}
+  delete p.probeV1;const r=await quickAccess(p,got);
   if(!r.ok){const cnt={};for(const a of Object.values(p.access||{}))cnt[a.s]=(cnt[a.s]||0)+1;const top=Object.entries(cnt).sort((a,b)=>b[1]-a[1])[0]?.[0];
    throw new Error(`No model works with this key (${r.total} listed)`+({credit:' — your account needs credit',noaccess:' — this key has no access to them',down:' — the service is not answering, try again later',busy:' — the service is rate-limited right now, try again in a minute (the key is fine)'}[top]||'')+(r.sample?` · last error: ${String(r.sample).slice(0,160)}`:'')+(/^(404|405)/.test(String(r.sample||''))?' · the Base URL path looks wrong, check it':''))}}
  else if(p.format==='curl'){if(p.type==='search'){const r=await searchOne(p,'Bangladesh',{type:'general'},3);if(!r.length)throw new Error('No results — check where {q} is in the curl')}else{const t=await readPage(p,'https://example.com');if(!t)throw new Error('Page reader returned nothing — check where {url} is in the curl')}}
  else if(p.type==='search'){const r=await searchOne(p,'Bangladesh',{type:'general'},3);if(!r.length)throw new Error('No results')}
  else if(p.type==='crawl'){const b=trimBase(p.base);let res;if(p.format==='custom'){const t=await readPage(p,'https://example.com');if(!t)throw new Error('Page reader returned nothing')}else if(p.format==='jina')res=await xf(`${b}/https://example.com`,{headers:p.key?{Authorization:'Bearer '+p.key}:{}},15000);else if(p.format==='firecrawl')res=await xf(b+'/scrape',{method:'POST',headers:{'content-type':'application/json',Authorization:'Bearer '+p.key},body:JSON.stringify({url:'https://example.com',formats:['markdown']})},20000);else res=await xf(`${b}/?api_key=${encodeURIComponent(p.key)}&url=${encodeURIComponent('https://example.com')}&render_js=false`,{},20000);if(res&&!res.ok)await okj(res)}
  else if(p.type==='voice'){if(p.format==='browser'){if(!('speechSynthesis' in window))throw new Error('Not supported')}else{const res=await xf(trimBase(p.base)+'/audio/speech',{method:'POST',headers:{'content-type':'application/json',Authorization:'Bearer '+p.key},body:JSON.stringify({model:p.model||'tts-1',voice:p.voice||'alloy',input:'ok'})},30000);if(!res.ok)await okj(res)}}
- p.status='ok';p.lastError='';p.ms=Math.round(performance.now()-t0);log(`Test ${p.name}: OK ${p.ms}ms`);if(p.type==='model'){for(const t of ['ultra','fast','mini'])if(S.tiers[t]?.pid===p.id&&!p.models.includes(S.tiers[t].model))S.tiers[t]=null;autoAssign()}save();return {ok:true,ms:p.ms,n:p.models?.length,total:p.allModels?.length}}
+ p.status='ok';p.lastError='';p.ms=Math.round(performance.now()-t0);log(`Test ${p.name}: OK ${p.ms}ms`);if(p.type==='model'){pruneTierLists();autoAssign()}save();return {ok:true,ms:p.ms,n:p.models?.length,total:p.allModels?.length}}
  catch(e){p.status='bad';p.lastError=friendlyErr(e.message);log(`Test ${p.name}: ${e.message}`,'e');save();return {ok:false,err:e.message}}}
 
 /* quick connect: paste a key (Base URL only for custom APIs) — saved only on this phone */
@@ -1438,12 +1499,12 @@ function addApi({title='Connect API',hint='',onDone}={}){let pick='';
  const showPick=(msg,keepErr)=>{if(keepErr){const d=document.createElement('div');d.style.cssText='margin-top:6px;color:var(--tx2);font-size:calc(13.5px*var(--k))';d.textContent=msg;res.appendChild(d)}else{res.textContent=msg}s.querySelector('#qpick').innerHTML=`<div class="lbl">WHICH SERVICE IS THIS KEY FOR?</div><div class="qrow">${PICK.map(p=>`<button class="chip" data-p="${esc(p.name)}">${esc(p.name)}</button>`).join('')}</div>`;
   s.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{pick=b.dataset.p;s.querySelectorAll('[data-p]').forEach(x=>x.classList.toggle('on',x===b));res.textContent='Tap Connect'})};
  go.onclick=async()=>{const key=s.querySelector('#qk').value.trim();let base=mode==='curl'?s.querySelector('#qcurl').value.trim():s.querySelector('#qb').value.trim();if(!key&&!base){toast(mode==='curl'?'Paste a curl command':'Paste an API key');return}
-  if(base&&!/^https?:\/\//i.test(base)&&!/^curl\s/i.test(base))base='https://'+base;
-  let c;if(/^curl\s/i.test(base)){const cu=parseCurl(base);if(!cu){showPick('Could not read that curl command');return}const all=cu.url+JSON.stringify(cu.headers)+(cu.body||'');
+  if(base&&!/^https?:\/\//i.test(base)&&!/^curl(\.exe)?\s/i.test(base))base='https://'+base;
+  let c;if(/^curl(\.exe)?\s/i.test(base)){const cu=parseCurl(base);if(cu?.unsupported){res.textContent='This curl form is not supported';return}if(!cu){showPick('Could not read that curl command');return}const all=cu.url+JSON.stringify(cu.headers)+(cu.body||'');
    if(/\{url\}/.test(all))c={type:'crawl',format:'curl',base:cu.url,name:dom(cu.url)+' reader',req:cu};else if(/\{q\}/.test(all))c={type:'search',format:'curl',base:cu.url,name:dom(cu.url)+' search',req:cu};
    else if(/chat\/completions/.test(cu.url)){c={type:'model',format:'openai',base:cu.url.replace(/\/chat\/completions.*$/,''),name:dom(cu.url)};const au=cu.headers.Authorization||cu.headers.authorization;if(!key&&au)s.querySelector('#qk').value=au.replace(/^Bearer\s+/i,'')}
    else{res.textContent='Put {q} where the search words go, or {url} where the page link goes, in the curl';return}}
-  else c=pick?{...PICK.find(p=>p.name===pick)}:detectApi(key,base);if(pick&&base)c.base=base;if(c&&base&&c.type==='crawl'&&base.includes('{url}'))c.format='custom';
+  else c=pick?{...PICK.find(p=>p.name===pick)}:detectApi(key,base);if(pick&&base)c.base=base;if(c&&base&&c.type==='crawl'&&base.includes('{url}')&&c.format!=='curl')c.format='custom';
   if(!c){showPick('Key not recognised — pick the service, or add its Base URL');return}
   const o={id:uid(),type:c.type,format:c.format,base:c.base,name:c.name,key:s.querySelector('#qk').value.trim(),models:c.models||[],enabled:true,probeV1:c.probeV1,req:c.req};
   if(S.providers.some(x=>x.name===o.name))o.name+=' '+(S.providers.filter(x=>x.name.startsWith(o.name)).length+1);
@@ -1476,7 +1537,7 @@ BIND.connect=(pg,a)=>{const p=a.id?S.providers.find(x=>x.id===a.id):null;const v
   if(p)Object.assign(p,o);else S.providers.push(o);const tgt=p||o;if(tgt.status!=='ok'){toast('Connecting...');await testProv(tgt)}
   if(tgt.type==='model')autoAssign();save();updateModelBtn();toast(tgt.status==='ok'?`${tgt.name} connected`:`Saved — test failed: ${tgt.lastError||''}`.slice(0,90));back()};
  const cx=pg.querySelector('#cx');if(cx)cx.onclick=()=>{p.enabled=p.enabled===false;save();back()};
- const cd=pg.querySelector('#cd');if(cd)cd.onclick=async()=>{if(await dialog({title:`Remove ${p.name}?`,ok:'Remove',danger:true})){S.providers=S.providers.filter(x=>x!==p);for(const t of ['ultra','fast','mini'])if(S.tiers[t]?.pid===p.id)S.tiers[t]=null;autoAssign();save();updateModelBtn();back()}}};
+ const cd=pg.querySelector('#cd');if(cd)cd.onclick=async()=>{if(await dialog({title:`Remove ${p.name}?`,ok:'Remove',danger:true})){S.providers=S.providers.filter(x=>x!==p);pruneTierLists();autoAssign();save();updateModelBtn();back()}}};
 PAGES.tools=()=>`${head('Search')}<div class="pb"><div class="row">${ic('globe')}<span class="t"><b>Web Search</b></span><button class="tg ${S.settings.web?'on':''}" id="tw"></button></div>
  <div class="fld" style="margin-top:16px"><label>SOURCES PER ANSWER</label><div class="seg">${[2,3,4,5,6].map(n=>`<button data-ms="${n}" class="${S.settings.maxSources===n?'on':''}">${n}</button>`).join('')}</div></div>
  <div class="row">${ic('doc')}<span class="t"><b>Read full pages</b></span><button class="tg ${S.settings.crawl?'on':''}" id="lc"></button></div>
@@ -1517,8 +1578,9 @@ PAGES.dbmon=()=>{const size=stateSize();const day=S.logs.filter(l=>l.l==='e'&&Da
 BIND.dbmon=pg=>{pg.querySelector('#cp').onclick=()=>{let n=0;S.chats.slice(5).forEach(c=>c.msgs.forEach(m=>{if(m.images?.length){m.images=[];n++}if(m.atts)m.atts=m.atts.map(x=>x.kind==='img'?{kind:'doc',name:'image'}:x);if(m.docText){m.docText='';n++}}));save();toast(`Compacted ${n} messages`);renderPage()}};
 
 /* ============ start ============ */
-(async()=>{try{navigator.storage?.persist?.()}catch{}let d=null;try{d=await Promise.race([idb.get('state'),new Promise((_,j)=>setTimeout(()=>j(new Error('idb timeout')),3000))])}catch{useIDB=false;try{d=localStorage.getItem(KEY)}catch{}}if(!d&&nbHas('loadState')){try{const r=await nbCall('loadState',{});if(r&&r.data)d=r.data}catch{}}try{booted=true;if(d){const o=JSON.parse(d);S={...structuredClone(DEF),...o,settings:{...DEF.settings,...(o.settings||{})},usage:{...DEF.usage,...(o.usage||{})},tiers:{...DEF.tiers,...(o.tiers||{})}};applyTheme();updateGlobe();if(S.cur&&!cur())S.cur=null;fixJobs();renderThread();updateModelBtn()}else save()}catch{useIDB=false;booted=true}finally{try{applyTheme();renderThread();updateModelBtn()}catch{}}
+(async()=>{try{navigator.storage?.persist?.()}catch{}let d=null;try{d=await Promise.race([idb.get('state'),new Promise((_,j)=>setTimeout(()=>j(new Error('idb timeout')),3000))])}catch{useIDB=false;try{d=localStorage.getItem(KEY)}catch{}}if(!d&&nbHas('loadState')){try{const r=await nbCall('loadState',{});if(r&&r.data)d=r.data}catch{}}try{booted=true;if(d){const o=JSON.parse(d);S={...structuredClone(DEF),...o,settings:{...DEF.settings,...(o.settings||{})},usage:{...DEF.usage,...(o.usage||{})},tiers:{...DEF.tiers,...(o.tiers||{})}};pruneTierLists();applyTheme();updateGlobe();if(S.cur&&!cur())S.cur=null;fixJobs();renderThread();updateModelBtn()}else save()}catch{useIDB=false;booted=true}finally{try{applyTheme();renderThread();updateModelBtn()}catch{}}
  try{const L=await idb.get('library');const v=L?JSON.parse(L):null;if(v&&v.libEnc){pendingLibEnc=v.libEnc;S.library=[]}else if(v)S.library=v;libFp=L?libSig():null}catch{}
+ if(S.libEnc){pendingLibEnc=S.libEnc;S.library=[];delete S.libEnc}
  if(!(await storageWorks())){await dialog({title:'MS-@i cannot save here',text:'This way of opening the file does not allow saving, so keys and chats are lost on refresh. Open MS-@i in Chrome from a web link, or use Settings → Save to a file on this phone.',ok:'OK'})}
  if(S.lock)await unlockKeys();
  S.chats.forEach(c=>c.msgs.forEach(m=>{if(m.images&&m.atts)delete m.images}));
