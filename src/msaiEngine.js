@@ -138,9 +138,10 @@ function detectApi(key,base){key=(key||'').trim();base=trimBase((base||'').trim(
  return null}
 const allModels=()=>provs('model').flatMap(p=>(p.models||[]).map(m=>({pid:p.id,model:m,label:`${m}`,pname:p.name})));
 const TIER_KEYS=['ultra','fast','mini'];
-const busyUntil=new Map();
-const modelKey=(p,m)=>`${p.id}:${m}`;
-const isCooled=(p,m)=>(busyUntil.get(modelKey(p,m))||0)>Date.now();
+// Models and search providers that failed recently go to the back of the line for a while (429: Retry-After/90s, credit/auth: 15 min, other errors/stalls: 3 min).
+const COOL=new Map();
+const coolKey=(p,m)=>`${p.id}|${m}`;
+const coolOn=r=>(COOL.get(coolKey(r.p,r.model))||0)>Date.now();
 const isBusyErr=e=>{if(!e)return false;const m=String(e.message||'');return e.status===429||/^429\b/.test(m)||/rate.?limit|too many requests|temporarily rate-limited|quota exceeded|resource_exhausted/i.test(m)};
 const waitAbort=(ms,sig)=>new Promise((res,rej)=>{if(sig?.aborted)return rej(new DOMException('Stopped','AbortError'));const t=setTimeout(()=>{sig?.removeEventListener('abort',on);res()},ms);const on=()=>{clearTimeout(t);rej(new DOMException('Stopped','AbortError'))};sig?.addEventListener('abort',on,{once:true})});
 const modelOk=(pid,model)=>{const p=S.providers.find(x=>x.id===pid&&x.type==='model'&&x.enabled!==false);return p&&(p.models||[]).includes(model)?p:null};
@@ -150,12 +151,12 @@ function pruneTierLists(){
  for(const t of TIER_KEYS){const seen=new Set();S.tierList[t]=(S.tierList[t]||[]).filter(e=>{const k=e.pid+'|'+e.model;if(seen.has(k)||!modelOk(e.pid,e.model))return false;seen.add(k);return true});const f=S.tierList[t][0];S.tiers[t]=f?{pid:f.pid,model:f.model}:null}
 }
 const tierRef=t=>{const e=(S.tierList?.[t]||[]).find(x=>modelOk(x.pid,x.model));return e?{p:modelOk(e.pid,e.model),model:e.model}:null};
-// Order = the user's list for this tier, as saved (temporarily cooled-down 429 models move behind fresh ones).
+// Order = the user's list for this tier, as saved (temporarily cooled-down models move behind fresh ones).
 function tierOrder(t){const o=[],seen=new Set();const add=(pid,model)=>{const p=modelOk(pid,model);if(!p)return;const k=p.id+'|'+model;if(!seen.has(k)){seen.add(k);o.push({p,model})}};
  for(const e of S.tierList?.[t]||[])add(e.pid,e.model);
  if(!o.length)for(const k of ({fast:['fast','mini','ultra'],mini:['mini','fast','ultra'],ultra:['ultra','fast','mini']}[t]||[]))for(const e of S.tierList?.[k]||[])add(e.pid,e.model);
  if(!o.length){const p=provs('model').find(p=>p.models?.length);if(p)o.push({p,model:p.models[0]})}
- if(o.length>1){const fresh=o.filter(r=>!isCooled(r.p,r.model)),cooled=o.filter(r=>isCooled(r.p,r.model));if(fresh.length)return [...fresh,...cooled]}
+ if(o.length>1){const fresh=o.filter(r=>!coolOn(r)),cooled=o.filter(coolOn);if(fresh.length)return [...fresh,...cooled]}
  return o}
 const resolveTier=t=>tierOrder(t||'ultra')[0]||null;
 // Auto-assign: fills only empty tier lists. Ultra takes only ultra-tier models (no fallback to other tiers).
@@ -184,10 +185,40 @@ async function listModels(p){const b=trimBase(p.base);let j;
 /* ---- streaming LLM ---- */
 async function* sse(res,signal){if(signal?.aborted)throw new DOMException('Stopped','AbortError');const rd=res.body.getReader(),dec=new TextDecoder();const stop=()=>{try{rd.cancel()}catch{}};signal&&signal.addEventListener('abort',stop,{once:true});try{let buf='';for(;;){const {done,value}=await rd.read();if(done)break;buf+=dec.decode(value,{stream:true});let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i).replace(/\r$/,'');buf=buf.slice(i+1);if(line.startsWith('data:')){const d=line.slice(5).trim();if(d&&d!=='[DONE]')yield d}}}}finally{signal&&signal.removeEventListener('abort',stop)}if(signal?.aborted)throw new DOMException('Stopped','AbortError')}
 const splitData=u=>{const m=/^data:([^;]+);base64,(.*)$/.exec(u)||[];return {mime:m[1]||'image/jpeg',data:m[2]||''}};
-const SESS_FAIL=new Set(); // models that failed this session (429 excluded); skipped until reload
-const STAGGER_MS=3000;
-async function llm(o){const order=tierOrder(o.tier);if(!order.length)throw Object.assign(new Error('No AI model connected'),{code:'nomodel'});return llmRace(order,o)}
-// First model starts. If it has not answered within 3s, the next one starts too (staggered by 3s).
+const SESS_FAIL=new Set(); // models that failed this session (429 excluded); skipped until next round or reload
+const STAGGER_MS=20000;
+// Never show an error while another model can still answer: up to 4 rounds over every connected model.
+// A model that stops streaming for STALL_MS is cooled and the answer restarts on the next model.
+const STALL_MS=30000;
+async function llm(o){
+ let lastE=null;const maxRounds=o.noRetry?1:4;
+ for(let round=0;round<maxRounds;round++){
+  let order0=tierOrder(o.tier);if(!order0.length)throw Object.assign(new Error('No AI model connected'),{code:'nomodel'});
+  if(o.maxFallbacks)order0=order0.slice(0,o.maxFallbacks);
+  if(round>0)SESS_FAIL.clear();
+  const order=[...order0.filter(r=>!coolOn(r)),...order0.filter(coolOn)];
+  const inner=new AbortController();const onOuter=()=>inner.abort();
+  if(o.signal){if(o.signal.aborted)throw new DOMException('Stopped','AbortError');o.signal.addEventListener('abort',onOuter,{once:true})}
+  let started=false,lastT=0,stalled=false,winner=null;
+  const wd=setInterval(()=>{if(started&&!stalled&&Date.now()-lastT>STALL_MS){stalled=true;if(winner)COOL.set(coolKey(winner.p,winner.model),Date.now()+3*60e3);inner.abort()}},1000);
+  const tick=()=>{started=true;lastT=Date.now()};
+  try{
+   const res=await llmRace(order,{...o,signal:inner.signal,onDelta:t=>{tick();o.onDelta&&o.onDelta(t)},onThink:t=>{tick();o.onThink&&o.onThink(t)},onWinner:r=>{winner=r}});
+   clearInterval(wd);o.signal&&o.signal.removeEventListener('abort',onOuter);return res;
+  }catch(e){
+   clearInterval(wd);o.signal&&o.signal.removeEventListener('abort',onOuter);
+   if(o.signal&&o.signal.aborted)throw e;
+   lastE=e;log(`Round ${round+1} failed${stalled?' (stalled)':''}: ${e.message}`,'e');
+   if(round+1<maxRounds){
+    o.onStatus&&o.onStatus(stalled?'Model stalled — switching...':isBusyErr(e)?'Switching model (rate limited)...':'Retrying with backup model...');
+    await waitAbort(stalled?300:1000,o.signal);
+   }
+  }
+ }
+ if(lastE?.name!=='AbortError'){S.usage.err++;save()}
+ throw lastE||new Error('No AI model answered');
+}
+// First model starts. If it has not answered within STAGGER_MS (unless stagger===0), the next one starts too.
 // The first to produce a token/thinking chunk wins; the others are aborted. A failed model is skipped for this request.
 function llmRace(order,o){return new Promise((resolve,reject)=>{
  const key=r=>r.p.id+'|'+r.model;
@@ -195,16 +226,16 @@ function llmRace(order,o){return new Promise((resolve,reject)=>{
  const deadP=new Set(),failed=new Set(),runs=[];
  let winner=null,next=0,running=0,last=null,settled=false,timer=null;
  const onStop=()=>finish(false,new DOMException('Stopped','AbortError'));
- const finish=(ok,val,except)=>{if(settled)return;settled=true;clearTimeout(timer);o.signal&&o.signal.removeEventListener('abort',onStop);for(const x of runs)if(x!==except)x.ctrl.abort('done');if(!ok&&val?.name!=='AbortError'){S.usage.err++;save()}ok?resolve(val):reject(val)};
+ const finish=(ok,val,except)=>{if(settled)return;settled=true;clearTimeout(timer);o.signal&&o.signal.removeEventListener('abort',onStop);for(const x of runs)if(x!==except)x.ctrl.abort('done');ok?resolve(val):reject(val)};
  if(o.signal){if(o.signal.aborted)return onStop();o.signal.addEventListener('abort',onStop)}
- const claim=run=>{if(!winner){winner=run;clearTimeout(timer);for(const x of runs)if(x!==run)x.ctrl.abort('lost')}return winner===run};
+ const claim=run=>{if(!winner){winner=run;o.onWinner&&o.onWinner(run.r);clearTimeout(timer);for(const x of runs)if(x!==run)x.ctrl.abort('lost')}return winner===run};
  const lost=run=>settled||(!!winner&&winner!==run);
  const launch=()=>{if(settled||winner)return;
   while(next<cands.length&&(deadP.has(cands[next].p.id)||failed.has(key(cands[next]))))next++;
   if(next>=cands.length){if(!running)finish(false,last||new Error('No AI model answered'));return}
   if(next>0&&o.onStatus)o.onStatus(isBusyErr(last)?'Switching model (rate limited)...':'Trying backup model...');
   const run={r:cands[next++],ctrl:new AbortController()};runs.push(run);running++;
-  clearTimeout(timer);timer=setTimeout(launch,STAGGER_MS);
+  clearTimeout(timer);if(o.stagger!==0)timer=setTimeout(launch,o.stagger??STAGGER_MS);
   attempt(run)};
  const attempt=async run=>{
   for(let retry=0;;retry++){
@@ -294,7 +325,7 @@ async function searchOne(p,query,c,n,signal){const b=trimBase(p.base);let out=[]
  else{const url=b.replace('{q}',encodeURIComponent(query));const j=await okj(await xf(url,{headers:p.key?{Authorization:'Bearer '+p.key,'X-API-Key':p.key}:{}},25000,signal));
   const arr=Array.isArray(j)?j:(j.results||j.items||j.organic||j.data||j.web?.results||[]);out=arr.map(r=>({title:r.title||r.name,url:r.url||r.link,text:r.snippet||r.content||r.description||r.text||'',date:r.date||r.published_date||''}))}
  return out.filter(r=>safeUrl(r.url)).map((r,i)=>({...r,rank:i,prov:p.name,q:query}))}
-async function searchFailover(query,c,n,signal,order){let lastErr;for(const p of order){try{const r=await searchOne(p,query,c,n,signal);S.usage.search++;return r}catch(e){if(e.name==='AbortError')throw e;lastErr=e;p.lastError=e.message;log(`Search ${p.name} failed: ${e.message}`,'e')}}if(lastErr)throw lastErr;return []}
+async function searchFailover(query,c,n,signal,order){let lastErr;const sOn=p=>(COOL.get('search|'+p.id)||0)>Date.now();const ord=[...order.filter(p=>!sOn(p)),...order.filter(sOn)];for(const p of ord){try{const r=await searchOne(p,query,c,n,signal);S.usage.search++;return r}catch(e){if(e.name==='AbortError')throw e;lastErr=e;p.lastError=e.message;COOL.set('search|'+p.id,Date.now()+3*60e3);log(`Search ${p.name} failed: ${e.message}`,'e')}}if(lastErr)throw lastErr;return []}
 
 const AUTH=/(forbes\.com|bloomberg\.com|reuters\.com|apnews\.com|ft\.com|wsj\.com|economist\.com|cnbc\.com|statista\.com|britannica\.com|nasa\.gov|who\.int)/i;
 const NEWS=/(cnbc|forbes|marketwatch|techcrunch|theverge|reuters|apnews|bbc|aljazeera|nytimes|theguardian|washingtonpost|bloomberg|ft\.com|economist|cnn|npr|wsj|dw\.com|france24|prothomalo|thedailystar|bdnews24|tbsnews|banglatribune|jugantor|samakal|kalerkantho|ittefaq|dhakatribune|newagebd|bssnews|risingbd|somoynews|channelionline|jamuna|ntvbd|financialexpress|thehindu|ndtv|reuters)/i;
@@ -613,7 +644,7 @@ const DR_BUDGET=290e3,DR={};
 const jsonOf=t=>{const m=String(t||'').match(/\{[\s\S]*\}|\[[\s\S]*\]/);if(!m)return null;try{return JSON.parse(m[0])}catch{return null}};
 const langNote=q=>/[ঀ-৿]/.test(q)?'Write in Bangla (the user’s language).':'Write in the language of the question.';
 const today=()=>new Date().toISOString().slice(0,10);
-async function ask(tier,system,user,maxTokens,signal){const r=await llm({tier,system,messages:[{role:'user',content:user}],signal,maxTokens});if(!r.text.trim())throw new Error('The AI returned an empty answer');return r}
+async function ask(tier,system,user,maxTokens,signal){const r=await llm({tier,system,messages:[{role:'user',content:user}],signal,maxTokens,stagger:0});if(!r.text.trim())throw new Error('The AI returned an empty answer');return r}
 async function drPlan(job,signal){const all=allSkills();
  const sys=['You are the planning step of a deep research agent. Output ONLY JSON.',skillText([...stageSkills('plan',all),...stageSkills('queries',all),...pickSkills(job.q,BUILTIN,2)])].join('\n\n');
  const u=`Today: ${today()}.${job.history?`\nConversation so far:\n${job.history}\n`:''}\nResearch question: ${job.q}\n\nReturn JSON: {"title": "short report title", "goal": "one line", "dims": [{"title": "dimension heading", "queries": ["query", "query", "query"]}]} with 4-5 dims (6 only if truly needed). Titles in the question's language; queries can mix Bangla and English.`;
@@ -778,8 +809,9 @@ function accessOf(status,msg){msg=String(msg||'');
  if(status===401||/user not found|invalid api key|incorrect api key|unauthori[sz]ed|invalid_api_key|authentication/i.test(msg))return 'auth';
  if(status===402||/insufficient|credit|balance|quota|billing|payment|negative/i.test(msg))return 'credit';
  if(status===429||/rate.?limit|too many requests|temporarily rate-limited|quota exceeded|resource_exhausted/i.test(msg))return 'busy';
- if(status===403||status===404||/not found|does not exist|no access|not available|not allowed|permission|unsupported model|not supported|no endpoints|invalid model|not a valid model/i.test(msg))return 'noaccess';
+ if(status===403||status===404||(!/image|vision|file|pdf|audio/i.test(msg)&&/not found|does not exist|no access|not available|not allowed|permission|unsupported model|not supported|no endpoints|invalid model|not a valid model/i.test(msg)))return 'noaccess';
  if(status===400&&/chat|completion|messages|endpoint/i.test(msg)&&/model|not found|does not exist/i.test(msg))return 'noaccess';
+ if(status===400&&/batch|cannot be used with|endpoint/i.test(msg))return 'noaccess';
  if(status>=500||/timed out|overloaded|unavailable|provider returned error|provider stream error/i.test(msg))return 'down';
  return 'unknown'}
 async function probeModel(p,model,signal){const b=trimBase(p.base);const t0=performance.now();let res;
@@ -792,12 +824,12 @@ async function probeModel(p,model,signal){const b=trimBase(p.base);const t0=perf
   let t='';try{t=await res.text()}catch{}let m=t;try{const j=JSON.parse(t);m=j.error?.message||j.message||j.error||t}catch{}
   return {s:accessOf(res.status,m),err:`${res.status} ${String(typeof m==='string'?m:JSON.stringify(m)).slice(0,120)}`}
  }catch(e){if(e.name==='AbortError')throw e;return {s:/Timed out/.test(e.message)?'down':'unknown',err:e.message}}}
-// When a model fails while chatting, remember why, cool down busy models, and drop unusable ones
+// When a model fails while chatting, remember why, cool it down, and drop it only if it genuinely has no chat access
 function noteModelError(p,model,e){const m=String(e.message||'');const st=e.status||(+(m.match(/^(\d{3})/)||[])[1]||0);const s=accessOf(st,m);
+ if(s==='busy'){const cd=e.retryAfter?Math.min(120,Math.max(5,e.retryAfter))*1000:90000;COOL.set(coolKey(p,model),Date.now()+cd);p.access={...(p.access||{}),[model]:{s:'busy',err:m.slice(0,120),at:Date.now()}}}
+ else{COOL.set(coolKey(p,model),Date.now()+((s==='credit'||s==='auth')?15:3)*60e3)}
  if(s==='auth'){p.status='bad';p.lastError='Key not valid — make a new key and add it again'}
- if(s==='busy'){const cd=e.retryAfter?Math.min(120,Math.max(5,e.retryAfter))*1000:90000;busyUntil.set(modelKey(p,model),Date.now()+cd);p.access={...(p.access||{}),[model]:{s:'busy',err:m.slice(0,120),at:Date.now()}}}
- if(s==='down'){busyUntil.set(modelKey(p,model),Date.now()+30000)}
- if(s==='noaccess'||s==='credit'){p.access={...(p.access||{}),[model]:{s,err:m.slice(0,120)}};p.models=(p.models||[]).filter(x=>x!==model);pruneTierLists();autoAssign();updateModelBtn()}
+ if(s==='noaccess'){p.access={...(p.access||{}),[model]:{s,err:m.slice(0,120)}};p.models=(p.models||[]).filter(x=>x!==model);pruneTierLists();autoAssign();updateModelBtn()}
  save()}
 function friendlyErr(m){m=String(m||'');if(/^401/.test(m)||/user not found/i.test(m))return 'Your API key is not valid (it was deleted, disabled or mistyped). Make a new key, then add it again in Settings → Connections.';
  if(/^402/.test(m)||/insufficient credit|balance/i.test(m))return 'This model needs credit on your account. Choose a free model or add credit.';
@@ -806,7 +838,7 @@ const REASONING=/(^|[-/:])(o1|o3|o4|r1|qwq)\b|reason|thinking|deepseek-r|-r1|mag
 // Ultra: 100B+ or a flagship name. Mini: lightweight names or a mid size (1-99B). Fast: everything else (flash, turbo, unsized models)
 const MINI_RE=/(^|[^a-z])(mini|nano|haiku|small|tiny|lite|instant)([^a-z]|$)|(^|[^0-9])[1-9]b([^a-z]|$)|[^0-9.][1-9]\.[0-9]b/i;
 const ULTRA_RE=/opus|ultra|\bpro\b|405b|(^|[^0-9.])[1-9][0-9]{2,}b\b|large|maverick|command-a|command-r-plus|sonnet|gpt-5(?![.-]?(mini|nano))|o3\b|o1\b|gemini-2\.5-pro|grok-[34]/i;
-const NONCHAT_RE=/embed|rerank|tts|whisper|dall|image|audio|moderation|realtime|transcribe|guard|translate|vision-preview|sora|veo|imagen|\bbge\b|\bgte\b|\be5\b/i;
+const NONCHAT_RE=/embed|rerank|tts|whisper|dall|image|audio|moderation|realtime|transcribe|guard|translate|vision-preview|sora|veo|imagen|\bbge\b|\bgte\b|\be5\b|:batch\b/i;
 const MID_RE=/(^|[^0-9.])([1-9]|[1-9][0-9])b([^a-z]|$)|[^0-9.][1-9]\.[0-9]b/i;
 function tierOf(m){m=String(m||'');if(NONCHAT_RE.test(m))return 'other';if(MINI_RE.test(m))return 'mini';if(ULTRA_RE.test(m))return 'ultra';return MID_RE.test(m)?'mini':'fast'}
 const VOICE_GOOD=[[/gpt-4o(?!-mini)|gpt-4\.1(?!-nano)|gpt-5(?!-nano)/i,3],[/claude.*(sonnet|haiku)/i,3],[/gemini.*(flash|pro)/i,3],[/llama-?(3\.3|4)|llama.*70b/i,2],[/deepseek-(chat|v3)|qwen.*(72b|max|plus|3)|mistral-(large|medium|small)|grok|kimi|glm/i,2],[/mini|flash|turbo|haiku|instant|lite/i,1]];
@@ -987,7 +1019,7 @@ function upsertMemory(fact){const t=String(fact||'').trim().replace(/[।.]$/,''
  if(hit){hit.text=t;hit.t=Date.now();return 'updated'}
  S.memory.unshift({id:uid(),text:t,t:Date.now()});S.memory=S.memory.slice(0,200);return 'added'}
 async function autoMemory(text){if(S.settings.memOn===false||!resolveTier('fast')||!navigator.onLine||!text||text.length<12)return;
- try{const out=await llm({tier:'fast',maxTokens:200,maxFallbacks:2,noRetry:true,system:'The text holds one or more user messages separated by ---. Extract durable facts the user states about themselves or their own work (name, role, city, studies, projects, tools, stable preferences). Output JSON only: {"facts":["..."]}. Return an empty list if nothing is stated. Never include health, religion, politics, money or sexual details, passwords, keys or numbers that identify a person. Keep each fact under 15 words, in the user\'s language.',messages:[{role:'user',content:text.slice(0,4000)}]});
+ try{const out=await llm({tier:'fast',maxTokens:200,maxFallbacks:2,noRetry:true,stagger:0,system:'The text holds one or more user messages separated by ---. Extract durable facts the user states about themselves or their own work (name, role, city, studies, projects, tools, stable preferences). Output JSON only: {"facts":["..."]}. Return an empty list if nothing is stated. Never include health, religion, politics, money or sexual details, passwords, keys or numbers that identify a person. Keep each fact under 15 words, in the user\'s language.',messages:[{role:'user',content:text.slice(0,4000)}]});
   const j=JSON.parse((out.text||'').match(/\{[\s\S]*\}/)?.[0]||'{}');let n=0;for(const f of (j.facts||[]).slice(0,5)){if(upsertMemory(f))n++}
   if(n){save();toast(`Memory updated (${n})`)}}catch(e){log('Memory update: '+e.message,'e')}}
 function captureMemory(text){const m=text.match(MEM_RE);if(!m)return;if(upsertMemory(m[1].trim())){save();toast('Saved to memory')}}
