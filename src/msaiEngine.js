@@ -1135,7 +1135,7 @@ function renderThread(){const c=cur(),th=$('#thread');
  if(!c||!c.msgs.length){th.innerHTML=`<div class="welcome"><h1>Welcome to MS-@i${S.settings.name?', '+esc(S.settings.name):''}</h1><p>Fast, focused AI chat with smart search, Deep Research &amp; voice.</p></div>`;updateModelBtn();return}
  th.innerHTML=c.msgs.map((m,i)=>msgHTML(m,i,c)).join('');bindMsgs(th);th.scrollTop=th.scrollHeight;updateModelBtn()}
 function msgHTML(m,i,c){
- if(m.role==='user')return `<div class="msg u" data-i="${i}"><div class="b">${m.atts?.length?`<div class="att">${m.atts.map(a=>a.kind==='img'?`<img src="${a.data}" alt="">`:`<span>${esc(a.name)}</span>`).join('')}</div>`:''}${esc(m.content)}</div><button class="uedit" data-uedit aria-label="Edit">Edit</button></div>`;
+ if(m.role==='user')return `<div class="msg u" data-i="${i}"><div class="b">${m.atts?.length?`<div class="att">${m.atts.map(a=>a.kind==='img'?`<img src="${a.data}" alt="">`:`<span>${esc(a.name)}</span>`).join('')}</div>`:''}${esc(m.content)}</div></div>`;
  if(m.job&&m.job.status!=='done')return `<div class="msg a" data-i="${i}">${jobHTML(m)}</div>`;
  const src=m.sources||[];const last=i===c.msgs.length-1;
  return `<div class="msg a" data-i="${i}">
@@ -1144,7 +1144,7 @@ function msgHTML(m,i,c){
  ${m.error?`<div class="err">${esc(m.error)}</div>`:''}
  ${!m.streaming?`<div class="acts"><button class="ib" data-act="copy" aria-label="Copy">${ic('copy')}</button>${last?`<button class="ib" data-act="regen" aria-label="Regenerate">${ic('regen')}</button>`:''}<button class="ib" data-act="speak" aria-label="Read aloud">${ic('speak')}</button><button class="ib" data-act="more" aria-label="More">${ic('dots','style="transform:rotate(90deg)"')}</button><span class="sp"></span>${src.length?`<button class="srcpill" data-src aria-label="Sources"><span class="sstack">${srcStack(src)}</span><span>${src.length} source${src.length===1?'':'s'}</span></button>`:''}</div>
  ${m.model?`<div class="meta">${esc(m.model)}${m.deep?' · Deep Research':''}${m.job?.took?` · ${Math.floor(m.job.took/60000)}m ${Math.round(m.job.took/1000)%60}s`:''}</div>`:''}`:''}</div>`}
-function bindMsgs(root){(root.querySelectorAll?.('[data-uedit]')||[]).forEach(b=>b.onclick=()=>editUser(+b.closest('.msg.u').dataset.i));(root.matches?.('.msg.a')?[root]:root.querySelectorAll('.msg.a')).forEach(el=>{const i=+el.dataset.i;const m=cur().msgs[i];
+function bindMsgs(root){const ub=root.matches?.('.msg.u .b')?[root]:(root.querySelectorAll?.('.msg.u .b')||[]);ub.forEach(b=>b.onclick=()=>editUser(+b.closest('.msg.u').dataset.i));(root.matches?.('.msg.a')?[root]:root.querySelectorAll('.msg.a')).forEach(el=>{const i=+el.dataset.i;const m=cur().msgs[i];
  el.querySelectorAll('[data-src]').forEach(b=>b.onclick=()=>showSources(m));
  el.querySelectorAll('[data-dr]').forEach(b=>b.onclick=()=>drAct(b.dataset.dr,m,el));
  el.querySelectorAll('.cite.lib').forEach(a=>a.onclick=e=>{e.stopPropagation();const x=m.lib?.[+a.dataset.l-1];if(x)openSheet(`<p class="sh-t">${esc(x.name)} · part ${x.part}</p><div class="card" style="font-size:calc(14px*var(--k));color:var(--tx2);white-space:pre-wrap">${esc(x.text)}</div>`)});
@@ -1342,7 +1342,7 @@ function noteEditor(n){openSheet(`<p class="sh-t">${n?'Edit note':'New note'}</p
 
 PAGES.modelprefs=()=>`${head('Models')}<div class="pb"><div class="fld"><label>DEFAULT</label><div class="seg">${TIERS.map(([k,n])=>`<button data-def="${k}" class="${S.settings.tier===k?'on':''}">${n.replace('MS-@i ','')}</button>`).join('')}</div></div><div id="mb"></div></div>`;
 // Model settings: one tab per tier. Each tab has its own ordered fallback list and a pool of that tier's models from all providers.
-const mpTab=()=>{const t=(pageArg.modelprefs||{}).tab;return TIER_KEYS.includes(t)?t:(S.settings.tier||'ultra')};
+const mpTab=()=>TIER_KEYS.includes(S.settings.tier)?S.settings.tier:'ultra';
 function mpAll(){const seen=new Set(),all=[];for(const p of provs('model'))for(const m of p.models||[]){const k=p.id+'|'+m;if(seen.has(k))continue;seen.add(k);all.push({pid:p.id,m,pname:p.name,free:(p.free||[]).includes(m),tier:tierOf(m)})}return all}
 function mpDrawOrder(mb,t){const L=(S.tierList?.[t]||[]).filter(e=>modelOk(e.pid,e.model));
  mb.querySelector('#mord').innerHTML=L.length?L.map((e,i)=>{const p=modelOk(e.pid,e.model);return `<div class="skc" style="cursor:default"><span class="t"><b>${i+1}. ${esc(prettyModel(e.model))}</b><small>${esc(p.name)}${i===0?' · tried first':''}</small></span><span style="display:flex;gap:6px;flex-shrink:0"><button class="chip" data-rm="${i}" aria-label="Remove">✕</button></span></div>`}).join(''):'<div class="empty">No models yet for this tier. Pick some below.</div>'}
@@ -1352,17 +1352,16 @@ function mpDrawPool(mb,t,q){const qq=(q||'').trim().toLowerCase();const L=S.tier
   for(const o of g){const i=L.findIndex(e=>e.pid===o.pid&&e.model===o.m);html+=`<div class="skc" data-pid="${esc(o.pid)}" data-m="${esc(o.m)}" style="cursor:pointer;${i>=0?'border-color:var(--ac)':''}"><span class="t"><b>${esc(prettyModel(o.m))}</b><small>${esc(o.m)}${o.free?' · Free':''}</small></span>${i>=0?`<span class="st ok">#${i+1} Selected</span>`:''}</div>`}}
  mb.querySelector('#mpool').innerHTML=html||`<div class="empty">No ${t.toUpperCase()} models${qq?' match':' from your connected providers'}</div>`}
 const mpChanged=(mb,t)=>{pruneTierLists();save();updateModelBtn();mpDrawOrder(mb,t);mpDrawPool(mb,t,mb.querySelector('#mpq').value)};
-BIND.modelprefs=pg=>{pg.querySelectorAll('[data-def]').forEach(b=>b.onclick=()=>{S.settings.tier=b.dataset.def;save();updateModelBtn();renderPage()});
+BIND.modelprefs=pg=>{pg.querySelectorAll('[data-def]').forEach(b=>b.onclick=()=>{S.settings.tier=b.dataset.def;pageArg.modelprefs={...(pageArg.modelprefs||{}),tab:b.dataset.def};save();updateModelBtn();renderPage()});
  const mb=pg.querySelector('#mb');const P=provs('model');
  if(!P.length){mb.innerHTML='<div class="card" style="color:var(--tx2)">No AI connected yet.</div><button class="btn" id="addAi">Connect an AI API</button>';mb.querySelector('#addAi').onclick=()=>addApi({title:'Connect your AI',onDone:()=>renderPage()});return}
  const t=mpTab();const desc=TIERS.find(x=>x[0]===t)[2];
- mb.innerHTML=`<div class="seg" id="mtabs" style="margin-bottom:14px">${TIERS.map(([k,n])=>`<button data-tab="${k}" class="${k===t?'on':''}">${n.replace('MS-@i ','')}</button>`).join('')}</div>
+ mb.innerHTML=`
  <p class="note" style="margin:0 0 12px">${esc(desc)}</p>
  <div class="fld"><label>${t.toUpperCase()} FALLBACK ORDER · first is tried first</label><div id="mord"></div></div>
  <div class="fld"><label>${t.toUpperCase()} · MODELS FROM ALL CONNECTED PROVIDERS</label><input class="inp" id="mpq" placeholder="Search model or provider" autocapitalize="off" spellcheck="false"><div id="mpool" style="margin-top:10px"></div></div>
  <div class="fld"><label>ADD A MODEL ID MANUALLY</label><div class="qrow" id="mprov" style="margin:0 0 8px">${P.map((p,i)=>`<button class="chip${i?'':' on'}" data-prov="${esc(p.id)}">${esc(p.name)}</button>`).join('')}</div><input class="inp" id="mm" placeholder="model id" autocapitalize="off" spellcheck="false"><button class="btn ghost" id="madd">Add model</button></div>
  <button class="btn ghost" id="auto">Auto-assign</button>`;
- mb.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{pageArg.modelprefs={...(pageArg.modelprefs||{}),tab:b.dataset.tab};renderPage()});
  mpDrawOrder(mb,t);mpDrawPool(mb,t,'');
  mb.querySelector('#mpq').oninput=e=>mpDrawPool(mb,t,e.target.value);
  let mpProv=P[0]?.id;mb.querySelector('#mprov').onclick=e=>{const c=e.target.closest('[data-prov]');if(!c)return;mpProv=c.dataset.prov;mb.querySelectorAll('#mprov [data-prov]').forEach(x=>x.classList.toggle('on',x===c))};
@@ -1378,7 +1377,7 @@ BIND.modelprefs=pg=>{pg.querySelectorAll('[data-def]').forEach(b=>b.onclick=()=>
   const tier=tierOf(v);if(tier==='other'){toast('Model not added: this is not a chat model');return}
   p.models=[...new Set([...(p.models||[]),v])];p.access={...(p.access||{}),[v]:{s:'ok',ms:r.ms}};
   if(!S.tierList[tier])S.tierList[tier]=[];const L=S.tierList[tier];if(!L.some(x=>x.pid===p.id&&x.model===v))L.push({pid:p.id,model:v});
-  pageArg.modelprefs={...(pageArg.modelprefs||{}),tab:tier};pruneTierLists();save();updateModelBtn();toast(`Added to ${tier.toUpperCase()}`);renderPage()};
+  S.settings.tier=tier;pageArg.modelprefs={...(pageArg.modelprefs||{}),tab:tier};pruneTierLists();save();updateModelBtn();toast(`Added to ${tier.toUpperCase()}`);renderPage()};
  mb.querySelector('#auto').onclick=()=>{S.tierList={ultra:[],fast:[],mini:[]};autoAssign();updateModelBtn();renderPage();toast('Assigned')}};
 
 PAGES.settings=()=>`${head('Settings')}<div class="pb">
