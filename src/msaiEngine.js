@@ -187,15 +187,15 @@ async function* sse(res,signal){if(signal?.aborted)throw new DOMException('Stopp
 const splitData=u=>{const m=/^data:([^;]+);base64,(.*)$/.exec(u)||[];return {mime:m[1]||'image/jpeg',data:m[2]||''}};
 const SESS_FAIL=new Set(); // models that failed this session (429 excluded); skipped until next round or reload
 const STAGGER_MS=20000;
-// Never show an error while another model can still answer: up to 4 rounds over every connected model.
+// Never show an error while another model can still answer: up to 6 rounds over every connected model.
 // A model that stops streaming for STALL_MS is cooled and the answer restarts on the next model.
 const STALL_MS=30000;
 async function llm(o){
- let lastE=null;const maxRounds=o.noRetry?1:4;
+ let lastE=null,capped=false;const maxRounds=o.rounds||(o.noRetry?1:6);
  for(let round=0;round<maxRounds;round++){
   let order0=tierOrder(o.tier);if(!order0.length)throw Object.assign(new Error('No AI model connected'),{code:'nomodel'});
   if(o.maxFallbacks)order0=order0.slice(0,o.maxFallbacks);
-  if(round>0)SESS_FAIL.clear();
+  SESS_FAIL.clear();
   const order=[...order0.filter(r=>!coolOn(r)),...order0.filter(coolOn)];
   const inner=new AbortController();const onOuter=()=>inner.abort();
   if(o.signal){if(o.signal.aborted)throw new DOMException('Stopped','AbortError');o.signal.addEventListener('abort',onOuter,{once:true})}
@@ -208,10 +208,12 @@ async function llm(o){
   }catch(e){
    clearInterval(wd);o.signal&&o.signal.removeEventListener('abort',onOuter);
    if(o.signal&&o.signal.aborted)throw e;
+   const af=/can only afford (\d+)/i.exec(String(e.message||''));
+   if(af&&!capped){capped=true;SESS_FAIL.clear();o={...o,maxTokens:Math.max(128,+af[1]-32)};round--;log(`Token cap lowered to ${o.maxTokens}`,'i');continue}
    lastE=e;log(`Round ${round+1} failed${stalled?' (stalled)':''}: ${e.message}`,'e');
    if(round+1<maxRounds){
     o.onStatus&&o.onStatus(stalled?'Model stalled — switching...':isBusyErr(e)?'Switching model (rate limited)...':'Retrying with backup model...');
-    await waitAbort(stalled?300:1000,o.signal);
+    await waitAbort(stalled?300:Math.min(16000,1000*2**round),o.signal);
    }
   }
  }
@@ -251,7 +253,7 @@ function llmRace(order,o){return new Promise((resolve,reject)=>{
     log(`Model ${run.r.p.name}/${run.r.model}: ${e.message}`,'e');
     last=e;noteModelError(run.r.p,run.r.model,e);
     const st=e.status||(+(String(e.message).match(/^(\d{3})/)||[])[1]||0);const acc=accessOf(st,e.message);const busy=acc==='busy';
-    if(busy&&retry===0&&!o.noRetry){const ms=e.retryAfter?Math.min(6000,Math.max(1500,e.retryAfter*1000)):3000;o.onWait&&o.onWait(Math.round(ms/1000));o.onStatus&&o.onStatus('Rate limited — retrying shortly...');try{await waitAbort(ms,run.ctrl.signal)}catch{running--;return}if(lost(run)){running--;return}continue}
+    if(busy&&retry===0&&!o.noRetry){const ms=Math.min(20000,Math.max(3000,e.retryAfter?e.retryAfter*1000:8000));o.onWait&&o.onWait(Math.round(ms/1000));o.onStatus&&o.onStatus('Rate limited — retrying shortly...');try{await waitAbort(ms,run.ctrl.signal)}catch{running--;return}if(lost(run)){running--;return}continue}
     running--;failed.add(key(run.r));if(!busy)SESS_FAIL.add(key(run.r));
     if(acc==='auth'||/Timed out|Network|CORS|not answering/i.test(e.message))deadP.add(run.r.p.id);
     launch();return;
@@ -261,29 +263,29 @@ function llmRace(order,o){return new Promise((resolve,reject)=>{
  launch();
 })}
 async function llmOne(r,{system,messages,onDelta,onThink,signal,maxTokens=4096}){
- const {p,model}=r;const b=trimBase(p.base);const t0=performance.now();let out='';S.usage.req++;
+ const {p,model}=r;if(p.capTok&&Date.now()-(p.capAt||0)<3600e3)maxTokens=Math.min(maxTokens,p.capTok);const b=trimBase(p.base);const t0=performance.now();let out='';S.usage.req++;
  S.usage.tin+=Math.round((system.length+messages.reduce((a,m)=>a+m.content.length,0))/4);
  let res;
  if(p.format==='anthropic'){
   const msgs=messages.map(m=>({role:m.role,content:[...(m.images||[]).map(u=>{const d=splitData(u);return {type:'image',source:{type:'base64',media_type:d.mime,data:d.data}}}),{type:'text',text:m.content||' '}]}));
-  res=await xf(b+'/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':p.key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model,max_tokens:maxTokens,system,messages:msgs,stream:true})},120000,signal);
+  res=await xf(b+'/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':p.key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model,max_tokens:maxTokens,system,messages:msgs,stream:true})},10000,signal);
   if(!res.ok)await okj(res);
   for await(const d of sse(res,signal)){let j;try{j=JSON.parse(d)}catch{continue}if(j.type==='content_block_delta'){if(j.delta.text){out+=j.delta.text;onDelta&&onDelta(out)}else if(j.delta.thinking)onThink&&onThink(j.delta.thinking)}else if(j.type==='error'){const err=new Error(j.error?.message||'Stream error');if(/rate_limit/i.test(j.error?.type||''))err.status=429;throw err}}
  }else if(p.format==='gemini'){
   const contents=messages.map(m=>({role:m.role==='assistant'?'model':'user',parts:[...(m.images||[]).map(u=>{const d=splitData(u);return {inline_data:{mime_type:d.mime,data:d.data}}}),{text:m.content||' '}]}));
-  res=await xf(`${b}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(p.key)}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents,generationConfig:{maxOutputTokens:maxTokens}})},120000,signal);
+  res=await xf(`${b}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(p.key)}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents,generationConfig:{maxOutputTokens:maxTokens}})},10000,signal);
   if(!res.ok)await okj(res);
   for await(const d of sse(res,signal)){let j;try{j=JSON.parse(d)}catch{continue}for(const pt of j.candidates?.[0]?.content?.parts||[]){if(pt.thought){onThink&&onThink(pt.text||'')}else if(pt.text){out+=pt.text;onDelta&&onDelta(out)}}}
  }else{
   const msgs=[{role:'system',content:system},...messages.map(m=>m.images?.length?{role:m.role,content:[{type:'text',text:m.content||' '},...m.images.map(u=>({type:'image_url',image_url:{url:u}}))]}:{role:m.role,content:m.content})];
-  const go=x=>xf(b+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',...authH(p)},body:JSON.stringify({model,messages:msgs,stream:true,...x})},120000,signal);
+  const go=x=>xf(b+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',...authH(p)},body:JSON.stringify({model,messages:msgs,stream:true,...x})},10000,signal);
   res=await go(maxTokens<4096?{max_tokens:maxTokens}:{});if(res.status===400&&maxTokens<4096){const t=await res.clone().text();if(/max_tokens|unsupported/i.test(t))res=await go({})}
   if(!res.ok)await okj(res);
   for await(const d of sse(res,signal)){let j;try{j=JSON.parse(d)}catch{continue}if(j.error){const code=j.error.code||j.error.status||'';const raw=j.error.metadata?.raw||'';const msg=(code?code+' ':'')+(j.error.message||'Stream error')+(raw?': '+raw:'');const err=new Error(msg.slice(0,220));if(code)err.status=+code;throw err}const ch=j.choices?.[0];const dl=ch?.delta||{};const th=dl.reasoning_content||dl.reasoning;if(th)onThink&&onThink(th);if(dl.content){out+=dl.content;onDelta&&onDelta(out)}if(!out&&ch?.finish_reason==='error'){const err=new Error('502 Provider stream error');err.status=502;throw err}}
  }
  const ms=performance.now()-t0;S.usage.lat+=ms;S.usage.latN++;S.usage.tout+=Math.round(out.length/4);save();
  return {text:out,model,pname:p.name}}
-async function llmOnce(tier,system,user,signal){try{return (await llm({tier,system,messages:[{role:'user',content:user}],signal,maxTokens:600,noRetry:true})).text}catch(e){if(e.name==='AbortError')throw e;log('Planner fallback: '+e.message,'w');return ''}}
+async function llmOnce(tier,system,user,signal){try{return (await llm({tier,system,messages:[{role:'user',content:user}],signal,maxTokens:600,rounds:2,stagger:0})).text}catch(e){if(e.name==='AbortError')throw e;log('Planner fallback: '+e.message,'w');return ''}}
 
 /* ============ SEARCH PIPELINE ============ */
 const FRESH=/(latest|today|tonight|now|current|currently|recent|news|breaking|update|this (week|month|year)|yesterday|price|rate|score|result|weather|stock|live|released?|launch|election|2024|2025|2026|2027|আজ|আজকের|এখন|সর্বশেষ|বর্তমান|খবর|সংবাদ|দাম|মূল্য|দর|হালনাগাদ|নতুন|চলতি|গতকাল|ফলাফল|আবহাওয়া|২০২[৪-৯])/i;
@@ -701,8 +703,9 @@ async function drRun(c,m){const job=m.job;if(DR[m.id]||busy)return;const ctrl=ne
    else if(job.phase==='write'){if(!job.notes.length)throw new Error('No usable sources were found for this question');step(`Writing ${dims.length} sections`);
     const follow=job.notes.find(n=>n.dim==='Follow-up findings')?.text||'';
     const sys=['You are the writing step of a deep research agent.',skillText([...stageSkills('write',all,job.q,1),...pickSkills(job.q,BUILTIN.filter(s=>!s.stage),2)],4000),langNote(job.q)].join('\n\n');
-    const secs=await Promise.all(dims.map(async d=>{const own=job.notes.find(n=>n.dim===d.title)?.text||'';if(!own&&!follow)return null;
-     try{return (await ask(job.tier,sys,`Research question: ${job.q}\nWrite the report section "${d.title}" (start with "## ${d.title}"), 180-400 words, from these notes only. Keep [S#] citations exactly.\n\nNotes:\n${own}${follow?'\n\nExtra notes (use only what fits this section):\n'+follow.slice(0,4000):''}`,1600,sig)).text.trim()}catch(e){if(e.name==='AbortError')throw e;log('Section failed: '+e.message,'e');return null}}));
+    job.secs=job.secs||{};
+    const secs=await Promise.all(dims.map(async d=>{if(job.secs[d.title])return job.secs[d.title];const own=job.notes.find(n=>n.dim===d.title)?.text||'';if(!own&&!follow)return null;
+     try{const tt=(await ask(job.tier,sys,`Research question: ${job.q}\nWrite the report section "${d.title}" (start with "## ${d.title}"), 180-400 words, from these notes only. Keep [S#] citations exactly.\n\nNotes:\n${own}${follow?'\n\nExtra notes (use only what fits this section):\n'+follow.slice(0,4000):''}`,1600,sig)).text.trim();if(tt){job.secs[d.title]=tt;save()}return tt}catch(e){if(e.name==='AbortError')throw e;log('Section failed: '+e.message,'e');return null}}));
     job.sections=secs.filter(Boolean);if(!job.sections.length)throw new Error('The AI could not write the report');step(`Wrote ${job.sections.length} sections`);job.phase='final'}
    else if(job.phase==='final'){step('Writing the summary and conclusion');const body=job.sections.join('\n\n');
     const sys=['You are the final step of a deep research agent.',skillText(stageSkills('final',all,job.q,1),10000),langNote(job.q)].join('\n\n');
@@ -825,7 +828,7 @@ async function probeModel(p,model,signal){const b=trimBase(p.base);const t0=perf
   return {s:accessOf(res.status,m),err:`${res.status} ${String(typeof m==='string'?m:JSON.stringify(m)).slice(0,120)}`}
  }catch(e){if(e.name==='AbortError')throw e;return {s:/Timed out/.test(e.message)?'down':'unknown',err:e.message}}}
 // When a model fails while chatting, remember why, cool it down, and drop it only if it genuinely has no chat access
-function noteModelError(p,model,e){const m=String(e.message||'');const st=e.status||(+(m.match(/^(\d{3})/)||[])[1]||0);const s=accessOf(st,m);
+function noteModelError(p,model,e){const m=String(e.message||'');const af=/can only afford (\d+)/i.exec(m);if(af){p.capTok=Math.max(128,+af[1]-32);p.capAt=Date.now();save();return}const st=e.status||(+(m.match(/^(\d{3})/)||[])[1]||0);const s=accessOf(st,m);
  if(s==='busy'){const cd=e.retryAfter?Math.min(120,Math.max(5,e.retryAfter))*1000:90000;COOL.set(coolKey(p,model),Date.now()+cd);p.access={...(p.access||{}),[model]:{s:'busy',err:m.slice(0,120),at:Date.now()}}}
  else{COOL.set(coolKey(p,model),Date.now()+((s==='credit'||s==='auth')?15:3)*60e3)}
  if(s==='auth'){p.status='bad';p.lastError='Key not valid — make a new key and add it again'}
