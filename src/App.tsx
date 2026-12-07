@@ -62,7 +62,7 @@ export default function App() {
       <input
         type="file"
         id="fDoc"
-        accept=".pdf,.txt,.md,.csv,.json,.html,.htm,.xml,.js,.py,.ts,.css,.log"
+        accept=".pdf,.txt,.md,.csv,.tsv,.json,.html,.htm,.xml,.js,.py,.ts,.css,.log"
         multiple
         hidden
       />
