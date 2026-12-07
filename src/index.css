@@ -175,7 +175,7 @@ footer.comp{padding:8px 14px 12px}
 .mopt{display:flex;align-items:center;gap:12px;width:100%;text-align:left;border:1.5px solid var(--line);border-radius:18px;padding:14px 16px;margin-bottom:12px}
 .mopt.sel{border-color:var(--ac)}
 .mopt b{display:block;font-size:calc(20px*var(--k));font-weight:600}
-.mopt small{color:var(--tx2);font-size:calc(14.5px*var(--k))}
+.mopt small{color:var(--tx2);font-size:calc(14.5px*var(--k));overflow-wrap:anywhere;min-width:0}
 .mopt .rad{margin-left:auto;width:26px;height:26px;border-radius:50%;border:1.5px solid var(--tx3);flex:none;display:grid;place-items:center}
 .mopt.sel .rad{background:var(--ac);border-color:var(--ac);color:#fff}
 .tag{font-size:calc(12px*var(--k));background:var(--sf2);color:var(--tx2);padding:2px 8px;border-radius:7px;vertical-align:4px;margin-left:6px;font-weight:400}
