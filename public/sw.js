@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ms-ai-pwa-v25';
+const CACHE_NAME = 'ms-ai-pwa-v26';
 const APP_SHELL_ASSETS = [
   '/',
   '/index.html',
