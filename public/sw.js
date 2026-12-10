@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ms-ai-pwa-v28';
+const CACHE_NAME = 'ms-ai-pwa-v30';
 const APP_SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -13,7 +13,11 @@ const APP_SHELL_ASSETS = [
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL_ASSETS).catch(() => {}))
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.allSettled(
+        APP_SHELL_ASSETS.map((asset) => cache.add(asset).catch(() => null))
+      )
+    )
   );
 });
 
@@ -36,7 +40,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Never intercept streaming API or WebSocket endpoints
+  // Never intercept streaming API endpoints
   if (url.pathname.startsWith('/api/')) {
     return;
   }
@@ -46,7 +50,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first with offline cache fallback for navigation and app assets
+  // Immutable hashed Vite bundles (JS, CSS, offline fonts, PDF worker): cache-first
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.match(request).then((cached) => {
+        if (cached) return cached;
+        return fetch(request).then((response) => {
+          if (response && response.status === 200 && response.type === 'basic') {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          }
+          return response;
+        });
+      })
+    );
+    return;
+  }
+
+  // Navigation and non-hashed same-origin requests: network-first with search-agnostic offline fallback
   event.respondWith(
     fetch(request)
       .then((response) => {
@@ -57,10 +78,12 @@ self.addEventListener('fetch', (event) => {
         return response;
       })
       .catch(async () => {
-        const cached = await caches.match(request);
+        const cached = await caches.match(request, { ignoreSearch: true });
         if (cached) return cached;
         if (request.mode === 'navigate') {
-          const fallbackIndex = await caches.match('/index.html');
+          const fallbackIndex =
+            (await caches.match('/index.html', { ignoreSearch: true })) ||
+            (await caches.match('/', { ignoreSearch: true }));
           if (fallbackIndex) return fallbackIndex;
         }
         throw new Error('Offline and not cached');

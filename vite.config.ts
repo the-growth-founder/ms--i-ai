@@ -78,6 +78,31 @@ export default defineConfig(() => {
                 fs.rmSync(p, {force: true});
               }
             }
+          } else {
+            // Populate dist/sw.js with every built asset so offline cold-starts work without partial network cache
+            const swPath = path.resolve(targetDir, 'sw.js');
+            if (fs.existsSync(swPath)) {
+              const assets = new Set<string>(['/', '/index.html']);
+              const walk = (dir: string, prefix = '') => {
+                for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+                  const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+                  if (entry.isDirectory()) {
+                    if (rel === 'assets/aistudio') continue;
+                    walk(path.join(dir, entry.name), rel);
+                  } else {
+                    if (rel === 'sw.js' || rel.endsWith('.map')) continue;
+                    assets.add(`/${rel}`);
+                  }
+                }
+              };
+              walk(targetDir);
+              const swCode = fs.readFileSync(swPath, 'utf8');
+              const updatedSw = swCode.replace(
+                /const APP_SHELL_ASSETS\s*=\s*\[[\s\S]*?\];/,
+                `const APP_SHELL_ASSETS = ${JSON.stringify(Array.from(assets), null, 2)};`
+              );
+              fs.writeFileSync(swPath, updatedSw, 'utf8');
+            }
           }
         },
       },

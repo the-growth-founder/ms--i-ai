@@ -33,6 +33,7 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import okhttp3.Call
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -41,6 +42,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
@@ -75,7 +79,65 @@ class MSNativeBridge(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newCachedThreadPool()
 
-    private val httpClient = OkHttpClient.Builder()
+    private fun isBlockedAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress
+        ) {
+            return true
+        }
+        val b = addr.address
+        if (b.size == 4) {
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            if (b0 == 0 || b0 == 10 || b0 == 127) return true
+            if (b0 == 100 && b1 in 64..127) return true
+            if (b0 == 169 && b1 == 254) return true
+            if (b0 == 172 && b1 in 16..31) return true
+            if (b0 == 192 && b1 == 168) return true
+        } else if (b.size == 16) {
+            val first = b[0].toInt() and 0xFF
+            val second = b[1].toInt() and 0xFF
+            if ((first and 0xFE) == 0xFC) return true
+            if (first == 0xFE && (second and 0xC0) == 0x80) return true
+            val isV4Mapped = (0..9).all { b[it].toInt() == 0 } &&
+                (b[10].toInt() and 0xFF) == 0xFF &&
+                (b[11].toInt() and 0xFF) == 0xFF
+            if (isV4Mapped) {
+                val v4 = InetAddress.getByAddress(b.copyOfRange(12, 16))
+                if (isBlockedAddress(v4)) return true
+            }
+        }
+        return false
+    }
+
+    private val safeDns = Dns { hostname ->
+        val addrs = Dns.SYSTEM.lookup(hostname)
+        if (addrs.any { isBlockedAddress(it) }) {
+            throw UnknownHostException("Blocked private or reserved network address for $hostname")
+        }
+        addrs
+    }
+
+    private val safeHttpClient = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .dns(safeDns)
+        .addNetworkInterceptor { chain ->
+            val req = chain.request()
+            if (!req.url.isHttps) {
+                throw IOException("Blocked: only https:// addresses can be used")
+            }
+            val remoteAddr = chain.connection()?.socket()?.inetAddress
+            if (remoteAddr != null && isBlockedAddress(remoteAddr)) {
+                throw IOException("Blocked private or reserved network address")
+            }
+            chain.proceed(req)
+        }
+        .build()
+
+    private val localHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
@@ -175,6 +237,7 @@ class MSNativeBridge(
             "speak",
             "stopSpeak",
             "listen",
+            "listenStop",
             "notify",
             "remind",
             "saveFile",
@@ -201,6 +264,7 @@ class MSNativeBridge(
                     "speak" -> handleSpeak(id, args)
                     "stopSpeak" -> handleStopSpeak(id)
                     "listen" -> handleListen(id, args)
+                    "listenStop" -> handleListenStop(id, args)
                     "notify" -> handleNotify(id, args)
                     "remind" -> handleRemind(id, args)
                     "saveFile" -> handleSaveFile(id, args)
@@ -258,6 +322,11 @@ class MSNativeBridge(
             rejectJs(id, "Missing URL")
             return
         }
+        val allowLocal = args.optBoolean("local", false)
+        if (!allowLocal && !url.startsWith("https://", ignoreCase = true)) {
+            rejectJs(id, "Blocked: only https:// addresses can be used")
+            return
+        }
         val method = args.optString("method", "GET").uppercase(Locale.ROOT)
         val headersObj = args.optJSONObject("headers")
         val bodyStr = if (args.isNull("body")) null else args.optString("body", "")
@@ -286,7 +355,8 @@ class MSNativeBridge(
             reqBuilder.method(method, null)
         }
 
-        val call = httpClient.newCall(reqBuilder.build())
+        val client = if (allowLocal) localHttpClient else safeHttpClient
+        val call = client.newCall(reqBuilder.build())
         activeHttpCalls[id] = call
 
         try {
@@ -545,6 +615,7 @@ class MSNativeBridge(
                 val partial = list?.firstOrNull()?.trim().orEmpty()
                 if (partial.isNotEmpty()) {
                     lastPartialText = partial
+                    evalJs("window.__nb && window.__nb.partial && window.__nb.partial(${JSONObject.quote(id)}, ${JSONObject.quote(partial)});")
                 }
             }
 
@@ -594,6 +665,38 @@ class MSNativeBridge(
         }
     }
 
+    private fun handleListenStop(id: String, args: JSONObject) {
+        val cancel = args.optBoolean("cancel", false)
+        mainHandler.post {
+            val activeId = activeListenId
+            val rec = speechRecognizer
+            if (cancel) {
+                activeListenId = null
+                try {
+                    rec?.cancel()
+                    rec?.destroy()
+                } catch (_: Exception) {
+                }
+                if (speechRecognizer === rec) {
+                    speechRecognizer = null
+                }
+                if (activeId != null) {
+                    resolveJs(activeId, JSONObject().put("text", "").toString())
+                }
+            } else {
+                try {
+                    rec?.stopListening()
+                } catch (_: Exception) {
+                }
+                if (rec == null && activeId != null) {
+                    activeListenId = null
+                    resolveJs(activeId, JSONObject().put("text", lastPartialText).toString())
+                }
+            }
+            resolveJs(id, JSONObject().put("ok", true).toString())
+        }
+    }
+
     // ==================== 4. NOTIFY ====================
 
     private fun ensureNotificationChannel() {
@@ -627,7 +730,8 @@ class MSNativeBridge(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val notification = NotificationCompat.Builder(activity, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_msai)
+                .setColor(0xFFFF5A1F.toInt())
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))

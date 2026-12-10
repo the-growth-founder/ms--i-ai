@@ -35,7 +35,8 @@ class DailyBriefReceiver : BroadcastReceiver() {
         )
 
         val notification = NotificationCompat.Builder(context, MSNativeBridge.CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_msai)
+            .setColor(0xFFFF5A1F.toInt())
             .setContentTitle("MS-@i Daily Brief")
             .setContentText("Tap to read your daily summary")
             .setPriority(NotificationCompat.PRIORITY_HIGH)

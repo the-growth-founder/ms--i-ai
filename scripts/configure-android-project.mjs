@@ -169,6 +169,17 @@ if (fs.existsSync(shortcutsSrc)) {
   console.log('Installed Theme.MSAi, Android launcher shortcuts & FileProvider paths.');
 }
 
+// Install monochrome notification drawables (ic_stat_msai.xml, etc.)
+const drawableSrcDir = path.join(nativeSrcDir, 'res/drawable');
+if (fs.existsSync(drawableSrcDir)) {
+  const drawableDestDir = path.join(resDir, 'drawable');
+  fs.mkdirSync(drawableDestDir, { recursive: true });
+  for (const file of fs.readdirSync(drawableSrcDir)) {
+    fs.copyFileSync(path.join(drawableSrcDir, file), path.join(drawableDestDir, file));
+  }
+  console.log('Installed MS-@i notification drawables.');
+}
+
 // Keep @JavascriptInterface methods safe from R8/ProGuard stripping
 const proguardPath = path.join(androidDir, 'app/proguard-rules.pro');
 if (fs.existsSync(proguardPath)) {

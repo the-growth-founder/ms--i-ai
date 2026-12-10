@@ -18,7 +18,7 @@ async function triggerPwaInstall() {
   return false;
 }
 /* ============ icons & helpers ============ */
-const LOGO='<svg viewBox="4 5 91 48" aria-label="MS-@i"><path d="M9 48.5V22.3a12.25 12.25 0 0 1 24.5 0V38.5M33.5 22.3a12.5 12.5 0 0 1 25 0V38a10.5 10.5 0 0 0 21 0C79.5 30 70.5 28.5 70.5 21.5C70.5 14.5 75.5 10 80.5 10" fill="none" stroke="currentColor" stroke-width="4.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="89.5" cy="11.2" r="4" fill="#ff5a1f"/></svg>';
+const LOGO='<svg viewBox="3 4 94 50" aria-label="MS-@i"><path d="M9 48.5V22.3a12.25 12.25 0 0 1 24.5 0V38.5M33.5 22.3a12.5 12.5 0 0 1 25 0V38a10.5 10.5 0 0 0 21 0C79.5 30 70.5 28.5 70.5 21.5C70.5 14.5 75.5 10 80.5 10" fill="none" stroke="currentColor" stroke-width="4.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="89.5" cy="11.2" r="4" fill="#ff5a1f"/></svg>';
 const I={
  back:'<path d="M19 12H5M11 6l-6 6 6 6"/>',chev:'<path d="m9 6 6 6-6 6"/>',copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
  regen:'<path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4"/>',
@@ -63,6 +63,8 @@ const stateSize=()=>{const j=JSON.stringify(S);let n=j.length;if(S.lock)n+=(S.ch
 const LOG_REDACT=[/sk-[A-Za-z0-9_-]{16,}/g,/AIza[0-9A-Za-z_-]{20,}/g,/[0-9a-fA-F]{32,}/g,/(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}/g];
 const logClean=m=>LOG_REDACT.reduce((t,re)=>t.replace(re,'[redacted]'),(S.providers||[]).reduce((t,p)=>p.key&&p.key.length>=8?t.split(p.key).join('[redacted]'):t,String(m))).slice(0,160);
 const log=(m,lvl='i')=>{S.logs.unshift({t:Date.now(),l:lvl,m:logClean(m)});S.logs.length=Math.min(S.logs.length,300);if(lvl==='e')S.usage.err++;save()};
+let inLogErr=false;
+const logErr=e=>{if(inLogErr||!e||e.name==='AbortError')return;inLogErr=true;try{log(e.message||String(e),'e')}catch{}finally{inLogErr=false}};
 let errSeen=0;
 addEventListener('error',e=>{try{if(errSeen++<20)log('Script error: '+(e&&e.message||'unknown')+(e&&e.filename?' ('+String(e.filename).split('/').pop()+':'+(e.lineno||0)+')':''),'e')}catch{}});
 addEventListener('unhandledrejection',e=>{try{const r=e&&e.reason;if(r&&r.name==='AbortError')return;if(errSeen++<20)log('Unhandled error: '+((r&&r.message)||r||'unknown'),'e')}catch{}});
@@ -622,7 +624,7 @@ function r5LipiFollow(history,q,prevSources){
  return out}
 const R5L_LAST={cid:null,src:null};
 function r5LipiMulti(f,text,signal,status,histStr,cands,n){
- try{if(f&&f.followUp&&!f.needSearch&&f.reuse&&f.reuse.length){const same=R5L_LAST.src&&R5L_LAST.src.length&&f.reuse.every(x=>R5L_LAST.src.some(y=>y.url===x.url));
+ try{if(f&&f.followUp&&!f.needSearch&&f.reuse&&f.reuse.length){const same=R5L_LAST.cid===cur()?.id&&R5L_LAST.src&&R5L_LAST.src.length&&f.reuse.every(x=>R5L_LAST.src.some(y=>y.url===x.url));
   const src=(same?R5L_LAST.src:f.reuse.map(x=>({...x,text:x.text||x.snip||'',full:!!x.full}))).slice(0,S.settings.maxSources||8);
   status('Using earlier sources');return Promise.resolve({sources:src,queries:[],skills:[],failed:[],err:'',ambig:'',standalone:f.standalone,entities:[],intent:{}})}}catch(e){}
  return researchMulti((f&&f.followUp&&f.standalone)||text,signal,status,histStr,cands,n)}
@@ -2147,6 +2149,69 @@ const BUILTIN = [
 - Keep standard spelling and punctuation: দাঁড়ি (।), correct ই-কার/ঈ-কার, ও/এ for conjunctions; use Bangla digits only if the user does.
 - Keep foreign terms in English only when no common Bangla word exists.` },
 
+    { id: "k-travel", name: "Travel planning", desc: "Trips, itineraries, visas and transport", match: /\b(travel|trip|itinerary|tour|visa|hotel|flight|booking|backpack)\b|\u09ad\u09cd\u09b0\u09ae\u09a3|\u0998\u09c1\u09b0\u09a4\u09c7|\u099f\u09cd\u09af\u09c1\u09b0|\u09ad\u09bf\u09b8\u09be|\u09ab\u09cd\u09b2\u09be\u0987\u099f|\u09b9\u09cb\u099f\u09c7\u09b2|\u099f\u09cd\u09b0\u09bf\u09aa/i, body: `- Ask for or assume dates, budget, group size and travel style in one line; then give a day-by-day plan with realistic travel times between stops.
+- Group stops by area to avoid back-and-forth; keep 1-2 stops per half day and leave slack for delays.
+- Visa, entry rules, fares and opening hours change: check the official embassy, airline or operator page and state the date you checked.
+- Give a rough budget split (stay, food, transport, tickets) in the user's currency and mention the cheapest sensible option.
+- Add short practical tips: best season, safety, local payment and SIM options, and what to book in advance.` },
+    { id: "k-food", name: "Recipes and cooking", desc: "Recipes, substitutions and meal plans", match: /\b(recipe|cook|cooking|bake|baking|ingredients?|meal plan|marinate|calories)\b|\u09b0\u09c7\u09b8\u09bf\u09aa\u09bf|\u09b0\u09be\u09a8\u09cd\u09a8\u09be|\u09b0\u09be\u0981\u09a7|\u0996\u09be\u09ac\u09be\u09b0 \u09a4\u09c8\u09b0\u09bf|\u09aa\u09bf\u09a0\u09be|\u09ad\u09b0\u09cd\u09a4\u09be|\u09a1\u09be\u09af\u09bc\u09c7\u099f/i, body: `- List ingredients with quantities first, then numbered steps with times and heat levels; state the serving count.
+- Give simple substitutions for hard-to-find items and note allergens (nuts, dairy, gluten, egg) when present.
+- For meal plans keep it practical: budget, prep time and leftovers; do not promise medical results.
+- Give calorie or nutrition figures only as rough estimates and say so; for medical diets suggest a doctor or dietitian.
+- Food safety: cooking temperatures for meat, storage time for leftovers, and cross-contamination in one short line.` },
+    { id: "k-money-lookup", name: "Rates, prices and markets", desc: "Exchange rates, gold, stocks, crypto, interest", match: /\b(exchange rate|dollar rate|gold price|stock|share price|crypto|bitcoin|interest rate|loan rate|inflation|dse|cse)\b|\u09a1\u09b2\u09be\u09b0\u09c7\u09b0 \u09a6\u09be\u09ae|\u09a1\u09b2\u09be\u09b0 \u09b0\u09c7\u099f|\u09b8\u09cd\u09ac\u09b0\u09cd\u09a3\u09c7\u09b0 \u09a6\u09be\u09ae|\u09b8\u09cb\u09a8\u09be\u09b0 \u09a6\u09be\u09ae|\u09b6\u09c7\u09af\u09bc\u09be\u09b0|\u09b8\u09c1\u09a6\u09c7\u09b0 \u09b9\u09be\u09b0|\u09ae\u09c1\u09a6\u09cd\u09b0\u09be\u09b8\u09cd\u09ab\u09c0\u09a4\u09bf|\u09ac\u09cd\u09af\u09be\u0982\u0995 \u09b0\u09c7\u099f/i, body: `- Prices and rates move every day: always give the figure with its date, time if known, and the source; never quote one from memory.
+- For Bangladesh prefer Bangladesh Bank for exchange and policy rates, DSE or CSE for shares, BBS for inflation, and Bajus or the central bank notice for gold.
+- Name the unit and currency clearly (per bhori or per gram, buy or sell rate, official or market rate).
+- If sources differ, show both with their times and explain the likely reason (official vs open market, different time).
+- Explain what a number means in one plain line, but do not tell the user to buy, sell or borrow; point out the main risks instead.` },
+    { id: "k-bd-exams", name: "Exams and admissions (Bangladesh)", desc: "SSC, HSC, admission, BCS, scholarships", match: /\b(ssc|hsc|bcs|admission test|admission circular|scholarship|ugc|nu admission|medical admission|syllabus|exam routine|exam result)\b|\u09ad\u09b0\u09cd\u09a4\u09bf|\u09ac\u09bf\u09b8\u09bf\u098f\u09b8|\u098f\u09b8\u098f\u09b8\u09b8\u09bf|\u098f\u0987\u099a\u098f\u09b8\u09b8\u09bf|\u09aa\u09b0\u09c0\u0995\u09cd\u09b7\u09be\u09b0 \u09b0\u09c1\u099f\u09bf\u09a8|\u09aa\u09b0\u09c0\u0995\u09cd\u09b7\u09be\u09b0 \u09ab\u09b2|\u09ac\u09c3\u09a4\u09cd\u09a4\u09bf|\u09b8\u09be\u09b0\u09cd\u0995\u09c1\u09b2\u09be\u09b0|\u0997\u09c1\u099a\u09cd\u099b/i, body: `- Dates, seats, fees and eligibility change every year: use the newest official circular and say its publication date.
+- Prefer official sources: education boards and the results portal, BPSC for BCS, the university's own admission site, ministry and UGC notices.
+- Give the steps in order (eligibility, documents, application dates, fee, exam, result) and mark the deadline clearly.
+- Warn that coaching pages and Facebook posts often repeat old or wrong dates; ask the user to confirm on the official site before paying anything.
+- For study help, give a short weekly plan by subject weight and past-paper practice, and keep it realistic.` },
+    { id: "k-bd-business", name: "Business, tax and freelancing (Bangladesh)", desc: "Trade licence, TIN, VAT, bKash, freelancing", match: /\b(trade licen[sc]e|tin certificate|vat|income tax|nbr|rjsc|freelanc\w*|upwork|fiverr|bkash|nagad|remittance|e-commerce)\b|\u099f\u09cd\u09b0\u09c7\u09a1 \u09b2\u09be\u0987\u09b8\u09c7\u09a8\u09cd\u09b8|\u099f\u09bf\u0986\u0987\u098f\u09a8|\u09ad\u09cd\u09af\u09be\u099f|\u0986\u09af\u09bc\u0995\u09b0|\u09ab\u09cd\u09b0\u09bf\u09b2\u09cd\u09af\u09be\u09a8\u09cd\u09b8|\u09ac\u09bf\u0995\u09be\u09b6|\u09a8\u0997\u09a6|\u09b0\u09c7\u09ae\u09bf\u099f\u09cd\u09af\u09be\u09a8\u09cd\u09b8/i, body: `- Rules, rates and thresholds change with each budget: take them from the official source (NBR, RJSC, Bangladesh Bank, the city corporation) and state the fiscal year.
+- Give the process as numbered steps with the office or portal name, documents needed and usual fees only when a source confirms them.
+- For freelancing and online income explain payment routes, withdrawal limits and tax filing in plain words; do not guess legal limits.
+- Mention when a lawyer, chartered accountant or the office itself should confirm a decision that costs real money.
+- Warn about scams: fake jobs, advance-fee offers and unlicensed investment schemes.` },
+    { id: "k-bangla-creative", name: "Bangla creative writing", desc: "Stories, poems, speeches and captions in Bangla", match: /\b(bangla (story|poem|poetry|essay)|bengali (story|poem|poetry)|write a (story|poem))\b|\u0997\u09b2\u09cd\u09aa \u09b2\u09bf\u0996|\u0995\u09ac\u09bf\u09a4\u09be \u09b2\u09bf\u0996|\u099b\u09a1\u09bc\u09be \u09b2\u09bf\u0996|\u09b0\u099a\u09a8\u09be \u09b2\u09bf\u0996|\u09aa\u09cd\u09b0\u09ac\u09a8\u09cd\u09a7 \u09b2\u09bf\u0996|\u09ad\u09be\u09ac\u09b8\u09ae\u09cd\u09aa\u09cd\u09b0\u09b8\u09be\u09b0\u09a3|\u099b\u09cb\u099f\u0997\u09b2\u09cd\u09aa/i, body: `- Write original work in natural Bangla with a clear voice; avoid word-for-word English structure and stock phrases.
+- For stories: a specific character, a want, an obstacle and a turn; show with concrete detail (place, sound, smell) before explaining.
+- For poems: choose a form the user asked for (free verse, \u099b\u09a1\u09bc\u09be, \u09ae\u09be\u09a4\u09cd\u09b0\u09be\u09ac\u09c3\u09a4\u09cd\u09a4) and keep rhythm and rhyme consistent; do not copy known poems or song lyrics.
+- For essays and \u09ad\u09be\u09ac\u09b8\u09ae\u09cd\u09aa\u09cd\u09b0\u09b8\u09be\u09b0\u09a3: introduction, two or three developed points with examples, a short conclusion.
+- Keep the requested length, offer one alternative tone at the end in a single line, and do not reproduce copyrighted text.` },
+    { id: "k-device-help", name: "Phone and computer troubleshooting", desc: "Fixing phones, apps, Wi-Fi and PC problems", match: /\b(not working|won't (open|turn on|charge|connect)|wifi|wi-fi|bluetooth|battery drain|slow (phone|pc|laptop)|crash(es|ing)?|storage full|forgot password|factory reset|virus)\b|\u0995\u09be\u099c \u0995\u09b0\u099b\u09c7 \u09a8\u09be|\u099a\u09be\u09b2\u09c1 \u09b9\u099a\u09cd\u099b\u09c7 \u09a8\u09be|\u099a\u09be\u09b0\u09cd\u099c \u09b9\u099a\u09cd\u099b\u09c7 \u09a8\u09be|\u09b9\u09cd\u09af\u09be\u0982|\u09b8\u09cd\u09b2\u09cb|\u0993\u09af\u09bc\u09be\u0987\u09ab\u09be\u0987|\u09ac\u09cd\u09b2\u09c1\u099f\u09c1\u09a5|\u09ab\u09b0\u09ae\u09cd\u09af\u09be\u099f/i, body: `- Ask for the device model, OS version and the exact error text only if the answer depends on it; otherwise start with the most likely fixes.
+- Order steps from safest and quickest (restart, update, check cable or settings) to riskier ones (reset, reinstall) and say what each step could erase.
+- Tell the user to back up data before any reset or reinstall.
+- Give the menu path for the user's OS and version, and an alternative if the menu name differs.
+- For passwords, accounts and payments use only the official recovery page; warn about fake support numbers and remote-access requests.` },
+    { id: "k-careful-topics", name: "Sensitive beliefs and culture", desc: "Religion, ethics and contested social questions", match: /\b(hadith|quran|islam\w*|bible|hindu\w*|buddhis\w*|prayer times?|fatwa|halal|haram)\b|\u0995\u09c1\u09b0\u0986\u09a8|\u0995\u09cb\u09b0\u0986\u09a8|\u09b9\u09be\u09a6\u09bf\u09b8|\u09a8\u09be\u09ae\u09be\u099c|\u09b0\u09cb\u099c\u09be|\u09ab\u09a4\u09cb\u09af\u09bc\u09be|\u09b9\u09be\u09b2\u09be\u09b2|\u09b9\u09be\u09b0\u09be\u09ae|\u09a7\u09b0\u09cd\u09ae|\u0997\u09c0\u09a4\u09be|\u09ac\u09be\u0987\u09ac\u09c7\u09b2|\u09a4\u09cd\u09b0\u09bf\u09aa\u09bf\u099f\u0995/i, body: `- Answer respectfully and accurately; describe what a tradition teaches in the believers' own terms, and do not mock or rank beliefs.
+- Where scholars or schools differ, say so and name the main views instead of presenting one as the only one.
+- Quote scripture only from a clearly named source (book, chapter or verse, translation); never invent a reference, hadith grading or ruling.
+- Prayer times, calendar dates and moon-sighting depend on location and authority: give the source and tell the user to follow their local authority.
+- For personal rulings or life decisions suggest a qualified scholar or trusted community leader, while still giving a useful general answer.` },
+    { id: "k-interview", name: "Interviews and job search", desc: "Interview prep, answers, salary and follow-up", match: /\b(interview|job offer|salary negotiation|cover letter|viva|linkedin|resume tips|mock interview)\b|\u0987\u09a8\u09cd\u099f\u09be\u09b0\u09ad\u09bf\u0989|\u09b8\u09be\u0995\u09cd\u09b7\u09be\u09ce\u0995\u09be\u09b0|\u09ad\u09be\u0987\u09ad\u09be|\u099a\u09be\u0995\u09b0\u09bf\u09b0 \u0986\u09ac\u09c7\u09a6\u09a8|\u09ac\u09c7\u09a4\u09a8 \u0986\u09b2\u09cb\u099a\u09a8\u09be/i, body: `- Start from the role and company: list the 5 likely questions and the skills the interviewer is testing.
+- Give answer frames: STAR (situation, task, action, result) for behavioural questions with a concrete result in numbers when possible.
+- Prepare a 60-second introduction, two strengths with proof, one honest weakness with a fix, and 3 smart questions to ask.
+- For salary: research the range from reliable sources, say it with a reason, and keep a polite fallback; do not invent market figures.
+- After the interview: a short thank-you message within a day; keep the tone confident and honest, never exaggerate.` },
+    { id: "k-farm-weather", name: "Farming, weather and seasons", desc: "Crops, weather warnings and seasonal advice", match: /\b(crop|farming|fertili[sz]er|pesticide|irrigation|paddy|rice (farming|disease)|weather forecast|cyclone|flood warning|monsoon)\b|\u09ab\u09b8\u09b2|\u099a\u09be\u09b7|\u09b8\u09be\u09b0|\u0995\u09c0\u099f\u09a8\u09be\u09b6\u0995|\u09b8\u09c7\u099a|\u09a7\u09be\u09a8|\u0986\u09ac\u09b9\u09be\u0993\u09af\u09bc\u09be|\u0998\u09c2\u09b0\u09cd\u09a3\u09bf\u099d\u09a1\u09bc|\u09ac\u09a8\u09cd\u09af\u09be|\u09ac\u09c3\u09b7\u09cd\u099f\u09bf/i, body: `- Weather and warnings: use the national meteorological service (for Bangladesh, the Bangladesh Meteorological Department) and give the issue time; say when a forecast is more than a few hours old.
+- For storms and floods lead with safety actions (shelter, evacuation notice, drinking water, charging phones) before details.
+- For crops: ask crop, soil, season and district if needed; give variety, timing and spacing as ranges and cite the agricultural extension department or a research institute.
+- Give pesticide and fertiliser doses only from the product label or the official recommendation; always mention protective gear and safe disposal.
+- If a disease or pest is unclear, ask for a clear photo description (leaf colour, spots, pattern) and suggest contacting the local agriculture officer.` },
+
+    { id: "k-web-builder", name: "Web app builder", desc: "Single-file web apps, games, tools and landing pages", match: /\b(web ?app|website|landing page|html page|single[- ]file|mini ?game|calculator app|todo app|dashboard page)\b|\u0993\u09af\u09bc\u09c7\u09ac\u09b8\u09be\u0987\u099f|\u09b2\u09cd\u09af\u09be\u09a8\u09cd\u09a1\u09bf\u0982 \u09aa\u09c7\u099c|\u0993\u09af\u09bc\u09c7\u09ac \u0985\u09cd\u09af\u09be\u09aa|\u098f\u0987\u099a\u099f\u09bf\u098f\u09ae\u098f\u09b2/i, body: `- Deliver a complete, working single-file index.html (inline CSS and JS) unless the user asks for more files; no placeholders or TODOs.
+- Mobile first: viewport meta tag, fluid layout, 44px touch targets, dark mode with prefers-color-scheme, one accent colour, consistent spacing.
+- Use addEventListener instead of inline onclick; no eval; external libraries only from cdnjs with a pinned version.
+- Do not rely on localStorage in previews: wrap it in try/catch and fall back to memory.
+- Handle empty, loading and error states; validate inputs; make every button do something real.
+- After the code give two lines: what it does, and how to change the most likely thing (colours, text, data).` },
+    { id: "k-product-plan", name: "App and product planning", desc: "Turning an idea into features, screens and a build plan", match: /\b(app idea|startup idea|mvp|product plan|feature list|user stories|prd|wireframe|business model)\b|\u0985\u09cd\u09af\u09be\u09aa\u09c7\u09b0 \u0986\u0987\u09a1\u09bf\u09af\u09bc\u09be|\u09b8\u09cd\u099f\u09be\u09b0\u09cd\u099f\u0986\u09aa|\u09ab\u09bf\u099a\u09be\u09b0 \u09b2\u09bf\u09b8\u09cd\u099f|\u09aa\u09cd\u09b0\u09cb\u09a1\u09be\u0995\u09cd\u099f \u09aa\u09cd\u09b2\u09cd\u09af\u09be\u09a8/i, body: `- Start with the user, the problem and the one thing the first version must do; cut everything else to a later list.
+- List 5-8 must-have features, then the screens in order of use, then the data each screen needs.
+- Give a build order in small steps that each end with something the user can try.
+- Name the main risks (cost, rules, scale, who will maintain it) and one cheap way to test the idea first.
+- End with the single next action the user can do today.` },
+
 ];
 const STOP = new Set("the and for with that this from your you are use when what into about have will can how its any not all but more other used using skill skills also only such each them they their then than".split(" "));
 const words = (s) => new Set((s.toLowerCase().match(/[a-zঀ-৿]{4,}/g) || []).filter((w) => !STOP.has(w)));
@@ -2156,7 +2221,7 @@ function pickSkills(text, all, max = 3) {
     const scored = all.filter((s) => !s.stage || s.match).map((s) => {
         let sc = 0;
         if (s.match && s.match.test(text))
-            sc += 3;
+            sc += 3 + (/^k-/.test(s.id) ? 0.5 : 0); // narrow topic skills win ties against broad ones
         if (s.github) {
             const dw = words(s.name + " " + s.desc);
             for (const w of dw)
@@ -3048,7 +3113,7 @@ function fileSave(data){if(readBad||S.chatsEnc||pendingLibEnc)return;if(fileStat
   if(!fileH){await nbCall('saveFile',{name:'MS-ai-data.json',mime:'application/json',overwrite:true,data:'{"app":"MS-@i","v":1,"saved":"'+new Date().toISOString()+'","state":'+data+'}'});fileLast=data;S.fileSavedAt=S.lastBackup=Date.now();return}
   const w=await fileH.createWritable();await w.write('{"app":"MS-@i","v":1,"saved":"'+new Date().toISOString()+'","state":'+data+'}');await w.close();fileLast=data;S.fileSavedAt=S.lastBackup=Date.now()}catch(e){if(fileH)fileState='paused';log('Save to file: '+e.message,'e');if(!fileH)toast('Could not save the file')}},1200)}
 async function fileResume(){if(!fileH)return false;try{if((await fileH.requestPermission({mode:'readwrite'}))==='granted'){fileState='on';await flushSave();fileSave(noKeys(await sealed(true)));return true}}catch(e){log('File permission: '+e.message,'e')}return false}
-async function fileConnect(mode){if(nbHas('saveFile')){S.fileOff=false;fileState='on';save();toast('Saving to Downloads/MS-@i');return}// mode: 'new' = start a new file with what is on this phone; 'open' = use an existing file
+async function fileConnect(mode){if(nbHas('saveFile')){S.fileOff=false;fileState='on';save();toast('Saving to Downloads/MS-Ai');return}// mode: 'new' = start a new file with what is on this phone; 'open' = use an existing file
  if(!fsOK()){toast('This browser cannot save to files');return}
  try{let h;
   if(mode==='new'){try{h=await showSaveFilePicker({suggestedName:'MS-ai-data.json',types:[{description:'MS-@i data',accept:{'application/json':['.json']}}]})}catch(e){if(e.name==='AbortError')return;
@@ -3231,7 +3296,7 @@ function libTf(d,i){let e=LIB_TOK.get(d.chunks);if(!e){e=[];LIB_TOK.set(d.chunks
 async function readText(f){const buf=await f.arrayBuffer();const u8=new TextDecoder('utf-8').decode(buf);if(!/\.txt$/i.test(f.name)||!u8.includes('�'))return u8;const bad=s=>(s.match(/�/g)||[]).length;const b0=new Uint8Array(buf);const cands=[];if(b0[0]===0xFF&&b0[1]===0xFE)cands.push(new TextDecoder('utf-16le').decode(buf));cands.push(new TextDecoder('windows-1252').decode(buf));let best=u8,bn=bad(u8);for(const s of cands){const n=bad(s);if(n<bn){best=s;bn=n}}return best}
 function capText(s,n){s=String(s||'');return s.length>n?s.slice(0,n)+`\n[cut: ${n} of ${s.length} characters shown]`:s}
 function chunkText(t){const out=[];const clean=t.replace(/\r/g,'').replace(/[ \t]+/g,' ');let i=0;while(i<clean.length&&out.length<1200){let j=Math.min(clean.length,i+1200);const cut=clean.lastIndexOf('\n',j);if(cut>i+600)j=cut;out.push(clean.slice(i,j).trim());if(j>=clean.length){i=clean.length;break}i=j-120>i?j-120:j}if(i<clean.length&&out.length)out[out.length-1]+=`\n[cut: indexed ${i} of ${clean.length} characters]`;return out.filter(Boolean)}
-async function addLibraryFiles(files){let added=0,chunksN=0,cutN=0;for(const f of files){if(f.size>20971520){toast(f.name+' is over 20 MB');continue}try{const t=/\.pdf$/i.test(f.name)?await pdfText(f):await readText(f);if(!t.replace(/\[Page \d+\]/g,'').trim()){toast('No readable text in '+f.name);continue}
+async function addLibraryFiles(files){let added=0,chunksN=0,cutN=0;for(const f of files){if(f.size>20971520){toast(f.name+' is over 20 MB');continue}try{const t=/\.pdf$/i.test(f.name)?await pdfText(f):/\.(docx|xlsx)$/i.test(f.name)?await r6RashedOffice(f):await readText(f);if(!t.replace(/\[Page \d+\]/g,'').trim()){toast('No readable text in '+f.name);continue}
   const size=S.library.reduce((a,d)=>a+d.chunks.join('').length,0);if(size+t.length>LIB_MAX){toast('Library is full — remove a file first');break}
   const ch=chunkText(t);S.library.unshift({id:uid(),name:f.name,added:Date.now(),chars:t.length,chunks:ch});added++;chunksN+=ch.length;if(ch.length&&ch[ch.length-1].includes('[cut: indexed'))cutN++}catch(e){toast('Could not read '+f.name);log('Library: '+e.message,'e')}}
  if(added){save();toast(`Added ${added} file${added>1?'s':''} to your library: ${chunksN} chunks indexed${cutN?`, ${cutN} cut at the chunk limit`:''}`)}}
@@ -3307,7 +3372,7 @@ const BN={
 'Could not read image':'ছবি পড়া যায়নি','Storage full — clear old chats':'জায়গা শেষ — পুরোনো চ্যাট মুছুন','Ready':'প্রস্তুত','Reading...':'পড়া হচ্ছে...','(No readable text found — the file may be scanned images)':'(পড়ার মতো লেখা পাওয়া যায়নি — ফাইলটি হয়তো স্ক্যান করা ছবি)','Library':'লাইব্রেরি','Daily Brief':'দৈনিক সংক্ষেপ','Translate':'অনুবাদ','Memory':'মেমরি','Quick actions':'দ্রুত কাজ','Health check':'হেলথ চেক','Share':'শেয়ার','Save as PDF':'PDF হিসেবে সেভ','Add reminder':'রিমাইন্ডার যোগ','Remind me at':'কখন মনে করাব','Set':'সেট করুন','Reminder set':'রিমাইন্ডার সেট হয়েছে','Open the file to add it to your calendar':'ক্যালেন্ডারে যোগ করতে ফাইলটি খুলুন','Pick a date and time':'তারিখ ও সময় বাছুন','Move to folder':'ফোল্ডারে রাখুন','Move to another folder':'অন্য ফোল্ডারে রাখুন','Folder name':'ফোল্ডারের নাম','For example: Thesis, Class, Apps':'যেমন: থিসিস, ক্লাস, অ্যাপ','All':'সব',
 'Use memory':'মেমরি ব্যবহার করুন','e.g. I am an MS student in Entomology':'যেমন: আমি কীটতত্ত্বে MS-এর ছাত্র','Say “remember …” in a chat, or add a line here':'চ্যাটে “মনে রাখো …” বলুন, বা এখানে লিখুন','Saved to memory':'মেমরিতে রাখা হয়েছে','Delete':'মুছুন',
 'NEW ACTION':'নতুন কাজ','Name, e.g. Make notes':'নাম, যেমন: নোট বানাও','Instruction, e.g. Turn this into short study notes:':'নির্দেশ, যেমন: এটাকে ছোট স্টাডি নোট বানাও:','Add a name and an instruction':'নাম ও নির্দেশ দিন','Summarize':'সারাংশ','Explain simply':'সহজ করে বলো','Fix grammar':'ব্যাকরণ ঠিক করো','Write email':'ইমেইল লেখো',
-'Use my library in answers':'উত্তরে আমার লাইব্রেরি ব্যবহার করুন','+ Add files':'+ ফাইল যোগ করুন','Add PDF, TXT or MD files. MS-@i will answer from them.':'PDF, TXT বা MD ফাইল যোগ করুন। MS-@i সেগুলো থেকে উত্তর দেবে।','Reading…':'পড়া হচ্ছে…','Library is full — remove a file first':'লাইব্রেরি পূর্ণ — আগে একটি ফাইল সরান',
+'Use my library in answers':'উত্তরে আমার লাইব্রেরি ব্যবহার করুন','+ Add files':'+ ফাইল যোগ করুন','Add PDF, DOCX, XLSX, TXT or MD files. MS-@i will answer from them.':'PDF, DOCX, XLSX, TXT বা MD ফাইল যোগ করুন। MS-@i সেগুলো থেকে উত্তর দেবে।','Add PDF, TXT or MD files. MS-@i will answer from them.':'PDF, TXT বা MD ফাইল যোগ করুন। MS-@i সেগুলো থেকে উত্তর দেবে।','Reading…':'পড়া হচ্ছে…','Library is full — remove a file first':'লাইব্রেরি পূর্ণ — আগে একটি ফাইল সরান','Preview':'প্রিভিউ','Save':'সেভ','Copy':'কপি','Copied':'কপি হয়েছে','Close':'বন্ধ','Install MS-@i App':'MS-@i অ্যাপ ইনস্টল করুন','Planning and writing...':'পরিকল্পনা ও কোড...','Testing in the preview...':'প্রিভিউতে পরীক্ষা চলছে...','IMAGE MODEL · optional':'ইমেজ মডেল · ঐচ্ছিক','e.g. gpt-image-1 or imagen-3.0-generate-002':'যেমন: gpt-image-1 বা imagen-3.0-generate-002',
 'Type, paste or speak':'লিখুন, পেস্ট করুন বা বলুন','Translating':'অনুবাদ হচ্ছে','Listen':'শুনুন','Auto':'অটো',
 'TOPICS':'বিষয়','No topics yet':'এখনো কোনো বিষয় নেই','e.g. Bangladesh news, AI, Agriculture':'যেমন: বাংলাদেশের খবর, AI, কৃষি','Get today’s brief':'আজকের সংক্ষেপ দেখুন','Every day at':'প্রতিদিন','Daily Brief scheduled':'দৈনিক সংক্ষেপ সেট হয়েছে','Today':'আজ','Yesterday':'গতকাল','Last week':'গত সপ্তাহ','Keys are still locked — enter your PIN to use them':'কী এখনো লক করা আছে — ব্যবহার করতে আপনার PIN দিন','Could not save the file':'ফাইলটি সেভ করা যায়নি','Daily Brief off':'দৈনিক সংক্ষেপ বন্ধ','Add a topic first':'আগে একটি বিষয় যোগ করুন',
 'Run check':'পরীক্ষা চালান','Run again':'আবার চালান','Checking…':'পরীক্ষা হচ্ছে…','Storage details':'স্টোরেজের বিস্তারিত','Everything works':'সব ঠিক আছে','Fix':'ঠিক করুন','Internet':'ইন্টারনেট','Saving on this phone':'এই ফোনে সেভ','Native app features':'নেটিভ অ্যাপ ফিচার','Recent backup':'সাম্প্রতিক ব্যাকআপ','Voice input':'ভয়েস ইনপুট','AI connected':'AI যুক্ত',
@@ -3329,6 +3394,7 @@ const BNP=[[/^(ULTRA|FAST|MINI) FALLBACK ORDER · first is tried first$/,(m,t)=>
  [/^Adding (\d+) skills?…$/,(m,n)=>`${bd(n)}টি স্কিল যোগ হচ্ছে…`],[/^Added (\d+) skills?$/,(m,n)=>`${bd(n)}টি স্কিল যোগ হয়েছে`],[/^Added (\d+) of (\d+) — see Logs$/,(m,a,b)=>`${bd(b)}টির মধ্যে ${bd(a)}টি যোগ হয়েছে — লগ দেখুন`],
  [/^Imported (\d+) chats$/,(m,n)=>`${bd(n)}টি চ্যাট ইমপোর্ট হয়েছে`],[/^Compacted (\d+) messages$/,(m,n)=>`${bd(n)}টি মেসেজ ছোট করা হয়েছে`],[/^Could not read (.+)$/,(m,f)=>`${f} পড়া যায়নি`],[/^Import failed: (.+)$/,(m,e)=>`ইমপোর্ট ব্যর্থ: ${e}`],
  [/^(.+) connected$/,(m,n)=>`${n} যুক্ত হয়েছে`],[/^(.+) connected · (\d+) models$/,(m,n,k)=>`${n} যুক্ত হয়েছে · ${bd(k)}টি মডেল`],[/^Remove (.+)\?$/,(m,n)=>`${n} সরাবেন?`],
+ [/^Writing files\.\.\. (.+)$/,(m,s)=>`ফাইল লেখা হচ্ছে... ${s}`],[/^Fixing problems\.\.\. (\d+)$/,(m,n)=>`সমস্যা ঠিক করা হচ্ছে... ${bd(n)}`],
  [/^(Deep Research|Web Search) needs a search API — for example Tavily, Serper or Exa\.$/,(m,f)=>`${f==='Web Search'?'ওয়েব সার্চের':'ডিপ রিসার্চের'} জন্য একটি সার্চ API লাগবে — যেমন Tavily, Serper বা Exa।`],
  [/^Everything stays on this phone: chats, notes, skills and API keys are kept in this browser’s storage \((\d+) KB\)\. There is no account and no MS-@i server\. Your questions go straight from the phone to the AI and search APIs you connect\.$/,(m,k)=>`সব কিছু এই ফোনেই থাকে: চ্যাট, নোট, স্কিল ও API কী এই ব্রাউজারের স্টোরেজে রাখা (${bd(k)} KB)। কোনো অ্যাকাউন্ট বা MS-@i সার্ভার নেই। আপনার প্রশ্ন ফোন থেকে সরাসরি আপনার যুক্ত করা AI ও সার্চ API-তে যায়।`]];
 const TR_SKIP='.md,.msg.u .b,.hrow .t,.dr-chat,.scard h4,.scard p,.skc .t,.log,code,pre,.dr h4,.dr-l,.dr-g,.ci .t b,.qrow span,.src .t,.meta,#vText,.err';
@@ -3341,7 +3407,7 @@ function trTree(root){if(S.settings.lang!=='bn'||!root)return;
 function startLang(){document.documentElement.lang=S.settings.lang==='bn'?'bn':'en';if(S.settings.lang!=='bn')return;trTree(document.body);
  const q=new Set();let qT=0;const flush=()=>{qT=0;const L=[...q];q.clear();for(const n of L)if(n.isConnected)trTree(n)};
  new MutationObserver(ms=>{for(const m of ms){const t=m.target.nodeType===1?m.target:m.target.parentElement;if(t&&t.closest('.md,.msg.u,#vText'))continue;if(m.type==='characterData')q.add(m.target);else m.addedNodes.forEach(n=>q.add(n))}if(q.size&&!qT)qT=window.requestAnimationFrame?requestAnimationFrame(flush):setTimeout(flush,16)}).observe(document.body,{childList:true,subtree:true,characterData:true})}
-async function setLang(l){S.settings.lang=l;try{await flushSave()}catch{}location.reload()}
+async function setLang(l){S.settings.lang=l;try{await flushSave()}catch(e){logErr(e)}location.reload()}
 /* text size: Small · Medium · Large · System (follows the phone/browser text size) */
 function textScale(){const f=S.settings.font==='default'?'medium':S.settings.font;if(f==='system'){const r=parseFloat(getComputedStyle(document.documentElement).fontSize)||16;return Math.min(1.6,Math.max(.8,r/16))}return {small:.9,medium:1,large:1.13}[f]||1}
 
@@ -3350,15 +3416,15 @@ function inline(s,src){
  s=s.replace(/`([^`]+)`/g,(m,a)=>`\u0000c${btoa(unescape(encodeURIComponent(a)))}\u0000`);
  s=s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g,(m,t,u)=>`<a href="${u}" target="_blank" rel="noopener">${t}</a>`);
  s=s.replace(/\[L(\d+)\]/g,(m,n)=>`<a class="cite lib" data-l="${n}">L${n}</a>`);
- s=s.replace(/\[(\d+(?:\s*[,–-]\s*\d+)*)(\?)?\]/g,(m,list,weak)=>{const ns=list.split(/\s*[,–-]\s*/).map(Number);if(!src||!ns.every(n=>n>=1&&n<=src.length))return src&&src.length?'':m;return ns.map(n=>`<a class="cite${weak?' weak':''}" data-n="${n}"${weak?' title="Number not found in this source"':''}>${n}</a>`).join('')});
- s=s.replace(/~~([^~\n]+)~~/g,'<del>$1</del>');s=s.replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/(^|[^*])\*([^*\n]+)\*/g,'$1<i>$2</i>');
+ s=s.replace(/\[(\d+(?:\s*(?:,|–|-)\s*\d+)*)(\?)?\]/g,(m,list,weak)=>{const ns=[];for(const part of list.split(',')){const rg=/^(\d+)\s*[–-]\s*(\d+)$/.exec(part.trim());if(rg){const a=+rg[1],b=+rg[2];if(b>=a&&b-a<=10)for(let x=a;x<=b;x++)ns.push(x);else{ns.push(a,b)}}else ns.push(Number(part.trim()))}if(!src||!ns.length||!ns.every(n=>Number.isInteger(n)&&n>=1&&n<=src.length))return src&&src.length?'':m;return ns.map(n=>`<a class="cite${weak?' weak':''}" data-n="${n}"${weak?' title="Number not found in this source"':''}>${n}</a>`).join('')});
+ s=s.replace(/~~([^~\n]+)~~/g,'<del>$1</del>');s=s.replace(/\*\*((?:[^*]|\*(?!\*))+)\*\*/g,'<b>$1</b>').replace(/(^|[^*])\*([^*\n]+)\*/g,'$1<i>$2</i>');
  s=s.replace(/(^|\s)(https?:\/\/[^\s<]+)/g,(m,sp,u)=>{const c=u.replace(/[.,;:!?)]+$/,'');return sp+'<a href="'+c+'" target="_blank" rel="noopener">'+c+'</a>'+u.slice(c.length)});
  return s.replace(/\u0000c([^\u0000]*)\u0000/g,(m,b)=>`<code>${decodeURIComponent(escape(atob(b)))}</code>`)}
 const LI_RE=/^\s*([-*•]|\d+[.)])\s+/;
 function mdList(it,src){const build=(k,ind)=>{const tag=it[k].ord?'ol':'ul';let h='<'+tag+'>';while(k<it.length&&it[k].ind>=ind){if(it[k].ind>ind&&h.endsWith('</li>')){const r=build(k,it[k].ind);h=h.slice(0,-5)+r.h+'</li>';k=r.k;continue}h+=`<li>${inline(it[k].txt,src)}</li>`;k++}return {h:h+'</'+tag+'>',k}};let out='',k=0;const base=Math.min(...it.map(x=>x.ind));while(k<it.length){const r=build(k,base);out+=r.h;k=r.k}return out}
 function md(text,src){const L=esc(text).split('\n');let h='',i=0;
  while(i<L.length){let l=L[i];
-  if(/^```/.test(l)){const lang=l.slice(3).trim().toLowerCase();let code=[];i++;while(i<L.length&&!/^```/.test(L[i]))code.push(L[i++]);i++;h+=`<pre>${/^(html|svg)$/.test(lang)?'<button class="prvbtn" type="button">Preview</button>':''}<button class="cpybtn" type="button">Copy</button><code>${code.join('\n')}</code></pre>`;continue}
+  if(/^```/.test(l)){const lang=l.slice(3).trim().toLowerCase();let code=[];i++;while(i<L.length&&!/^```/.test(L[i]))code.push(L[i++]);i++;h+=`<pre><div class="prebar"><span class="prelang">${esc(lang||'code')}</span><span class="sp"></span>${/^(html|svg)$/.test(lang)?'<button class="prvbtn" type="button">Preview</button><button class="dlbtn" type="button">Save</button>':''}<button class="cpybtn" type="button">Copy</button></div><code>${code.join('\n')}</code></pre>`;continue}
   if(/^\s*\|.*\|\s*$/.test(l)&&i+1<L.length&&/^\s*\|?\s*:?-{2,}/.test(L[i+1])){const row=x=>x.trim().replace(/^\||\|$/g,'').split('|').map(c=>c.trim());const hd=row(l);i+=2;let rows=[];while(i<L.length&&/^\s*\|/.test(L[i]))rows.push(row(L[i++]));h+=`<table><thead><tr>${hd.map(c=>`<th>${inline(c,src)}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(c=>`<td>${inline(c,src)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;continue}
   let m=/^(#{1,4})\s+(.*)/.exec(l);if(m){h+=`<h${Math.min(3,m[1].length)}>${inline(m[2],src)}</h${Math.min(3,m[1].length)}>`;i++;continue}
   if(/^&gt;\s?/.test(l)){let q=[];while(i<L.length&&/^&gt;\s?/.test(L[i]))q.push(L[i++].replace(/^&gt;\s?/,''));h+=`<blockquote>${inline(q.join('<br>'),src)}</blockquote>`;continue}
@@ -3367,18 +3433,25 @@ function md(text,src){const L=esc(text).split('\n');let h='',i=0;
   let p=[];while(i<L.length&&L[i].trim()&&!/^(```|#{1,4}\s|&gt;\s?|\s*([-*•]|\d+[.)])\s|\s*\|)/.test(L[i]))p.push(L[i++]);if(!p.length)p.push(L[i++]);h+=`<p>${inline(p.join('<br>'),src)}</p>`}
  return h}
 document.addEventListener('error',e=>{const t=e.target;if(t&&t.tagName==='IMG'&&t.classList.contains('fav2')){const f=document.createElement('span');f.className='fav2 fb';f.textContent=t.dataset.fb||'?';t.replaceWith(f)}},true);
-document.addEventListener('click',e=>{const pv=e.target.closest&&e.target.closest('.prvbtn');if(pv){const pc=pv.parentElement.querySelector('code');const code=pc?pc.textContent:'';openSheet('<iframe class="prv" sandbox="allow-scripts"></iframe>',s=>{s.querySelector('.prv').srcdoc=code});return}const b=e.target.closest&&e.target.closest('.cpybtn');if(!b)return;const c=b.parentElement.querySelector('code');copy(c?c.textContent:'');b.textContent='Copied';setTimeout(()=>{b.textContent='Copy'},1500)});
+document.addEventListener('click',e=>{
+ const pv=e.target.closest&&e.target.closest('.prvbtn');
+ if(pv){const pc=pv.closest('pre')?.querySelector('code');const code=pc?pc.textContent:'';const isSvg=/^\s*<svg[\s>]/i.test(code);openSheet(`<div class="prv-wrap"><div class="sh-h"><h3>Preview</h3><div style="display:flex;gap:8px;align-items:center"><button class="btn ghost" id="prvSave" style="width:auto;height:36px;margin:0;padding:0 14px;font-size:calc(14px*var(--k))">Save</button><button class="ib" style="background:var(--sf);border-radius:50%" id="shx" aria-label="Close">${ic('x')}</button></div></div><iframe class="prv" sandbox="allow-scripts allow-forms allow-modals"></iframe></div>`,s=>{s.querySelector('.prv').srcdoc=pvShell(pvDoc(code));s.querySelector('#shx').onclick=closeSheet;s.querySelector('#prvSave').onclick=()=>download(isSvg?'image.svg':'app.html',code,isSvg?'image/svg+xml':'text/html')});return}
+ const dl=e.target.closest&&e.target.closest('.dlbtn');
+ if(dl){const dc=dl.closest('pre')?.querySelector('code');const t=dc?dc.textContent:'';download(/^\s*<svg[\s>]/i.test(t)?'image.svg':'app.html',t,/^\s*<svg[\s>]/i.test(t)?'image/svg+xml':'text/html');return}
+ const b=e.target.closest&&e.target.closest('.cpybtn');
+ if(!b)return;const c=b.closest('pre')?.querySelector('code');copy(c?c.textContent:'');b.textContent='Copied';setTimeout(()=>{b.textContent='Copy'},1500)
+});
 const plain=t=>(t||'').replace(/```[\s\S]*?```/g,'').replace(/\[L?\d+(?:,\s*\d+)*\??\]/g,'').replace(/[#*_`>|]/g,'').replace(/\[([^\]]+)\]\([^)]+\)/g,'$1').replace(/\s+/g,' ').trim();
 
 /* ============ chats ============ */
 const cur=()=>S.chats.find(c=>c.id===S.cur);
 let editDoc=null;
-async function editUser(i){const c=cur();const m=c&&c.msgs[i];if(!m||getBusy(c))return;if(c.msgs.length>i+1&&!await dialog({title:'Edit this message?',text:`The ${c.msgs.length-i-1} later message(s) in this chat will be removed when you edit.`,ok:'Edit',danger:true}))return;if(c.msgs[i]!==m)return;editDoc={t:(m.content||'').trim(),d:m.docText||'',pr:m.pageRaw};const inp=$('#inp');inp.value=m.content||'';c.msgs.splice(i);save();renderThread();inp.focus();inp.dispatchEvent(new Event('input'))}
-function newChat(){S.cur=null;save();paintSend();renderThread();$('#inp').focus()}
-function openChat(id){S.cur=id;thChat=null;save();closeAllPages();paintSend();renderThread()}
+async function editUser(i){const c=cur();const m=c&&c.msgs[i];if(!m||getBusy(c))return;if(c.msgs.length>i+1&&!await dialog({title:'Edit this message?',text:`The ${c.msgs.length-i-1} later message(s) in this chat will be removed when you edit.`,ok:'Edit',danger:true}))return;if(c.msgs[i]!==m)return;editDoc={t:(m.content||'').trim(),d:m.docText||'',pr:m.pageRaw,name:(m.atts||[]).filter(a=>a.kind==='doc').map(a=>a.name).join(', ')};const inp=$('#inp');inp.value=m.content||'';c.msgs.splice(i);save();renderThread();renderAtts();inp.focus();inp.dispatchEvent(new Event('input'))}
+function newChat(){S.cur=null;editDoc=null;R5L_LAST.cid=null;R5L_LAST.src=null;save();paintSend();renderThread();renderAtts();$('#inp').focus()}
+function openChat(id){S.cur=id;thChat=null;editDoc=null;R5L_LAST.cid=null;R5L_LAST.src=null;save();closeAllPages();paintSend();renderThread();renderAtts()}
 function ensureChat(first){let c=cur();if(!c){c={id:uid(),title:first.slice(0,48)||'New chat',pinned:false,created:Date.now(),up:Date.now(),msgs:[]};S.chats.unshift(c);S.cur=c.id}return c}
 function renderThread(){const c=cur(),th=$('#thread');
- if(!c||!c.msgs.length){th.innerHTML=`<div class="welcome"><h1>Welcome to MS-@i${S.settings.name?', '+esc(S.settings.name):''}</h1><p>Fast, focused AI chat with smart search, Deep Research &amp; voice.</p></div>`;updateModelBtn();return}
+ if(!c||!c.msgs.length){const bn=S.settings.lang==='bn';const st=bn?[['আজকের খবর ও গুরুত্বপূর্ণ আপডেট কী?','আজকের খবর ও আপডেট'],['একটি সুন্দর ওয়েব ক্যালকুলেটর অ্যাপ বানিয়ে দাও','ওয়েব অ্যাপ তৈরি'],['জটিল কোনো বিষয় সহজ বাংলায় বুঝিয়ে দাও','সহজ ব্যাখ্যা']]:[['What are the top news updates today?','Top news today'],['Build a clean Pomodoro timer web app','Build a web app'],['Explain a complex topic clearly','Explain simply']];th.innerHTML=`<div class="welcome"><h1>Welcome to MS-@i${S.settings.name?', '+esc(S.settings.name):''}</h1><p>Fast, focused AI chat with smart search, Deep Research &amp; voice.</p><div class="starters">${st.map(([q,l])=>`<button type="button" class="starter" data-sq="${esc(q)}">${esc(l)}</button>`).join('')}</div></div>`;th.querySelectorAll('[data-sq]').forEach(b=>b.onclick=()=>{if(!getBusy(cur()))send(b.dataset.sq,[],{ui:true})});updateModelBtn();return}
  const html=c.msgs.map((m,i)=>msgHTML(m,i,c)).join('');
  if(thChat!==c.id||!th.querySelector(':scope > .msg')){thChat=c.id;th.innerHTML=html;bindMsgs(th);th.scrollTop=th.scrollHeight;updateModelBtn();return}
  const t=document.createElement('div');t.innerHTML=html;const nw=[...t.children],old=[...th.children];const near=th.scrollHeight-th.scrollTop-th.clientHeight<220;const fk=focusKey(th);
@@ -3482,7 +3555,7 @@ const draftFlush=()=>{clearTimeout(draftT);draftT=0;try{if(S.lock||!inp.value)lo
 inp.addEventListener('input',()=>{drawQA();inp.style.height='auto';inp.style.height=Math.min(150,inp.scrollHeight)+'px';if(!S.lock){clearTimeout(draftT);draftT=setTimeout(draftFlush,400)}});
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&draftT)draftFlush()});
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&matchMedia('(pointer:fine)').matches){e.preventDefault();$('#sendBtn').click()}});
-$('#sendBtn').onclick=()=>{const bc=getBusy(cur());if(bc){bc.abort();return}const t=inp.value.trim();if(!t&&!atts.length)return;if(atts.some(a=>a.kind==='doc'&&!a.text)){toast('A file is still being read; try again in a moment');return}if(!navigator.onLine){toast('You’re offline — check your internet');return}try{if(dictating){const lc=$('#lCancel');lc&&lc.click()}}catch(e){}send(t,atts,{ui:true,docText:editDoc&&editDoc.t===t?editDoc.d:undefined,pageRaw:(editDoc&&editDoc.pr)||(shareRaw&&t.includes(shareRaw)?shareRaw:undefined)});editDoc=null;shareRaw=null;};
+$('#sendBtn').onclick=()=>{const bc=getBusy(cur());if(bc){bc.abort();return}const t=inp.value.trim();if(!t&&!atts.length)return;if(atts.some(a=>a.kind==='doc'&&!a.text)){toast('A file is still being read; try again in a moment');return}if(!navigator.onLine){toast('You’re offline — check your internet');return}try{if(dictating){const lc=$('#lCancel');lc&&lc.click()}}catch(e){}send(t,atts,{ui:true,docText:editDoc&&editDoc.d?editDoc.d:undefined,pageRaw:(editDoc&&editDoc.pr)||(shareRaw&&t.includes(shareRaw)?shareRaw:undefined)});editDoc=null;shareRaw=null;renderAtts();};
 addEventListener('offline',()=>toast('You’re offline'));addEventListener('online',()=>toast('Back online'));
 function getBusy(c){return c?BUSY.get(c.id):undefined}
 function setBusy(c,ctrl){if(ctrl)BUSY.set(c.id,ctrl);else BUSY.delete(c.id);paintSend()}
@@ -3495,6 +3568,16 @@ const IMG_NO=/\b(?:prompts?|captions?|ideas?|descriptions?|alt text|slogans?|nam
 const IMG_CODE=/\b(?:react|vue|angular|svelte|jsx|tsx|components?|functions?|api|sql|json|typescript|python|kotlin|swift|java|php|regex|algorithm|librar(?:y|ies)|modules?|plugins?|endpoints?|database|dataset|widgets?|gallery|viewer|uploader|upload|crop|resize|compress|convert|thumbnails?|lazy[- ]load)\b/i;
 const IMG_RE={test:t=>{t=String(t||'');return t.length<400&&!IMG_NO.test(t)&&!IMG_CODE.test(t)&&(IMG_EN.test(t)||IMG_BN.test(t))}};
 async function makeImage(text,p,signal){const b=trimBase(p.base);
+ if(p.format==='gemini'){
+  const m=String(p.imageModel||'gemini-2.5-flash-image').replace(/^models\//,'');
+  if(/^imagen/i.test(m)){
+   const j=await okj(await xf(`${b}/models/${encodeURIComponent(m)}:predict`,{method:'POST',headers:{'content-type':'application/json','x-goog-api-key':p.key||''},body:JSON.stringify({instances:[{prompt:text.slice(0,4000)}],parameters:{sampleCount:1}})},120000,signal));
+   const p0=j.predictions?.[0]||{};const b64=p0.bytesBase64Encoded;if(!b64)throw new Error('No image came back');return 'data:'+(p0.mimeType||'image/png')+';base64,'+b64
+  }
+  const j=await okj(await xf(`${b}/models/${encodeURIComponent(m)}:generateContent`,{method:'POST',headers:{'content-type':'application/json','x-goog-api-key':p.key||''},body:JSON.stringify({contents:[{role:'user',parts:[{text:text.slice(0,4000)}]}],generationConfig:{responseModalities:['TEXT','IMAGE']}})},120000,signal));
+  for(const cand of j.candidates||[])for(const part of cand.content?.parts||[]){const id=part.inlineData||part.inline_data;if(id?.data)return 'data:'+(id.mimeType||id.mime_type||'image/png')+';base64,'+id.data}
+  throw new Error('No image came back')
+ }
  const j=await okj(await xf(b+'/images/generations',{method:'POST',headers:{'content-type':'application/json',...authH(p)},body:JSON.stringify({model:p.imageModel||'gpt-image-1',prompt:text.slice(0,4000),size:'1024x1024',n:1})},120000,signal));
  const d=j.data?.[0]||{};const url=d.b64_json?'data:image/png;base64,'+d.b64_json:(d.url&&safeUrl(d.url))||'';if(!url)throw new Error('No image came back');return url}
 /* ============ intent router + tool registry ============ */
@@ -3697,6 +3780,102 @@ function r7DepthWire(text,hist,hasWeb){
  return r7DepthSys(d,hasWeb);
 }
 /* ==== /r7Mahbub ==== */
+
+/* ============ Builder: build and edit small web apps inside a chat ============ */
+const PV_BOOT="(function(){\nvar P=function(t,m){try{parent.postMessage({pv:1,t:t,m:String(m).slice(0,300)},\"*\")}catch(e){}};\nvar urls=[];function bl(t){var u=URL.createObjectURL(new Blob([t],{type:\"text/javascript\"}));urls.push(u);return u}\nfunction fail(m){P(\"error\",m)}\ntry{\nvar src=JSON.parse(document.getElementById(\"pvsrc\").textContent);\nvar d=new DOMParser().parseFromString(src,\"text/html\");\nvar hs=[],n=0;\nd.querySelectorAll(\"*\").forEach(function(el){\n  [].slice.call(el.attributes).forEach(function(a){\n    if(/^on[a-z]+$/i.test(a.name)){var id=\"pvh\"+(n++);el.setAttribute(\"data-pvh\",((el.getAttribute(\"data-pvh\")||\"\")+\" \"+id).trim());hs.push([id,a.name.slice(2).toLowerCase(),a.value]);el.removeAttribute(a.name)}\n  });\n});\nd.querySelectorAll(\"script:not([src])\").forEach(function(s){\n  var ty=(s.getAttribute(\"type\")||\"\").toLowerCase();\n  if(ty&&!/javascript|module/.test(ty))return;\n  var ns=d.createElement(\"script\");if(ty===\"module\")ns.setAttribute(\"type\",\"module\");\n  ns.setAttribute(\"src\",bl(s.textContent));s.parentNode.replaceChild(ns,s);\n});\nvar hook='window.addEventListener(\"error\",function(e){parent.postMessage({pv:1,t:\"error\",m:String(e.message||\"error\")+(e.lineno?\" (line \"+e.lineno+\")\":\"\")},\"*\")});window.addEventListener(\"unhandledrejection\",function(e){var r=e.reason;parent.postMessage({pv:1,t:\"error\",m:\"Unhandled promise: \"+String(r&&r.message||r)},\"*\")});var ce=console.error;console.error=function(){try{parent.postMessage({pv:1,t:\"console\",m:[].slice.call(arguments).join(\" \").slice(0,300)},\"*\")}catch(x){}return ce.apply(console,arguments)};window.addEventListener(\"load\",function(){parent.postMessage({pv:1,t:\"load\",m:\"\"},\"*\")});';\nvar hk=d.createElement(\"script\");hk.setAttribute(\"src\",bl(hook));\nif(!d.head){d.documentElement.insertBefore(d.createElement(\"head\"),d.documentElement.firstChild)}\nd.head.insertBefore(hk,d.head.firstChild);\nif(hs.length){\n  var c=\"(function(){function go(){\";\n  hs.forEach(function(h){c+='document.querySelectorAll(\"[data-pvh~=\\\\\"'+h[0]+'\\\\\"]\").forEach(function(el){el.addEventListener(\"'+h[1]+'\",function(event){'+h[2]+'\\n}.bind(el))});'});\n  c+='}if(document.readyState===\"loading\")document.addEventListener(\"DOMContentLoaded\",go);else go()})();';\n  var hx=d.createElement(\"script\");hx.setAttribute(\"src\",bl(c));(d.body||d.documentElement).appendChild(hx);\n}\nvar out=\"<!doctype html>\"+d.documentElement.outerHTML;\ndocument.open();document.write(out);document.close();\n}catch(e){fail(\"Preview setup failed: \"+(e&&e.message||e))}\n})();\n";
+function pvShell(h){return '<script type="application/json" id="pvsrc">'+JSON.stringify(String(h)).replace(/</g,'\\u003c')+'<\/script><script>'+PV_BOOT+'<\/script>'}
+function pvDoc(code){const t=String(code||'').trim();if(/^<svg[\s>]/i.test(t))return '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;display:grid;place-items:center;min-height:100vh">'+t+'</body></html>';return t}
+function pvCheck(html,ms){ms=ms||4500;return new Promise(res=>{const fr=document.createElement('iframe');fr.setAttribute('sandbox','allow-scripts allow-forms allow-modals');fr.style.cssText='position:fixed;left:-9999px;top:0;width:390px;height:700px;border:0;visibility:hidden';const errs=[];let loaded=false,done=false,t0=0;
+ const fin=()=>{if(done)return;done=true;clearTimeout(t0);removeEventListener('message',on);fr.remove();res({errs:[...new Set(errs)].slice(0,6),loaded})};
+ const on=e=>{if(e.source!==fr.contentWindow||!e.data||!e.data.pv)return;const d=e.data;if(d.t==='error')errs.push(String(d.m));else if(d.t==='console')errs.push('console.error: '+String(d.m));else if(d.t==='load'){loaded=true;setTimeout(fin,1200)}};
+ addEventListener('message',on);t0=setTimeout(fin,ms+3000);document.body.appendChild(fr);fr.srcdoc=pvShell(pvDoc(html))})}
+const BLD_NOT=/\b(android|kotlin|swift|ios|flutter|react native|unity|python|django|flask|node\.?js|express|java|c\+\+|c#|rust|golang|php|laravel|apk|telegram bot|discord bot|whatsapp bot)\b/i;
+const BLD_Q=/^\s*(?:how|what|why|which|when|who|explain|is|are|can you explain|difference|\u0995\u09c0\u09ad\u09be\u09ac\u09c7|\u0995\u09bf\u09ad\u09be\u09ac\u09c7|\u0995\u09c7\u09a8|\u0995\u09bf |\u0995\u09c0 |\u0995\u09cb\u09a8\u099f\u09be|\u09ac\u09cd\u09af\u09be\u0996\u09cd\u09af\u09be)/i;
+const BLD_NEW=new RegExp(String.raw`\b(?:build|make|create|develop|code|generate|design|write|need|want)\b[^.\n]{0,50}\b(?:web ?app|website|web ?site|web ?page|landing page|app|game|calculator|dashboard|tracker|to-?do|quiz|portfolio|timer|converter|planner|counter|clock|notes? app)\b|(?:\u0985\u09cd\u09af\u09be\u09aa|\u098f\u09aa|\u0985\u09cd\u09af\u09be\u09aa\u09cd\u09b2\u09bf\u0995\u09c7\u09b6\u09a8|\u0993\u09af\u09bc\u09c7\u09ac\u09b8\u09be\u0987\u099f|\u0993\u09af\u09bc\u09c7\u09ac \u09b8\u09be\u0987\u099f|\u0993\u09af\u09bc\u09c7\u09ac\u09aa\u09c7\u099c|\u09b2\u09cd\u09af\u09be\u09a8\u09cd\u09a1\u09bf\u0982 \u09aa\u09c7\u099c|\u0997\u09c7\u09ae|\u0995\u09cd\u09af\u09be\u09b2\u0995\u09c1\u09b2\u09c7\u099f\u09b0|\u09a1\u09cd\u09af\u09be\u09b6\u09ac\u09cb\u09b0\u09cd\u09a1|\u099f\u09cd\u09b0\u09cd\u09af\u09be\u0995\u09be\u09b0|\u0995\u09c1\u0987\u099c|\u09aa\u09cb\u09b0\u09cd\u099f\u09ab\u09cb\u09b2\u09bf\u0993|\u099f\u09be\u0987\u09ae\u09be\u09b0)[^\n]{0,40}(?:\u09ac\u09be\u09a8\u09be|\u09a4\u09c8\u09b0\u09bf|\u09a1\u09bf\u099c\u09be\u0987\u09a8|\u0995\u09cb\u09a1|\u09b2\u09bf\u0996)|(?:\u09ac\u09be\u09a8\u09be|\u09a4\u09c8\u09b0\u09bf|\u09a1\u09bf\u099c\u09be\u0987\u09a8|\u0995\u09cb\u09a1|\u09b2\u09bf\u0996)[^\n]{0,30}(?:\u0985\u09cd\u09af\u09be\u09aa|\u098f\u09aa|\u0985\u09cd\u09af\u09be\u09aa\u09cd\u09b2\u09bf\u0995\u09c7\u09b6\u09a8|\u0993\u09af\u09bc\u09c7\u09ac\u09b8\u09be\u0987\u099f|\u0993\u09af\u09bc\u09c7\u09ac \u09b8\u09be\u0987\u099f|\u0993\u09af\u09bc\u09c7\u09ac\u09aa\u09c7\u099c|\u09b2\u09cd\u09af\u09be\u09a8\u09cd\u09a1\u09bf\u0982 \u09aa\u09c7\u099c|\u0997\u09c7\u09ae|\u0995\u09cd\u09af\u09be\u09b2\u0995\u09c1\u09b2\u09c7\u099f\u09b0|\u09a1\u09cd\u09af\u09be\u09b6\u09ac\u09cb\u09b0\u09cd\u09a1|\u099f\u09cd\u09b0\u09cd\u09af\u09be\u0995\u09be\u09b0|\u0995\u09c1\u0987\u099c|\u09aa\u09cb\u09b0\u09cd\u099f\u09ab\u09cb\u09b2\u09bf\u0993|\u099f\u09be\u0987\u09ae\u09be\u09b0)`,'i');
+const BLD_MOD=new RegExp(String.raw`\b(?:change|make it|add|remove|fix|update|improve|rename|bigger|smaller|colou?r|dark|light|button|style|animation|bug|error|not working|doesn'?t work|redesign|also|more|use)\b|\u09aa\u09b0\u09bf\u09ac\u09b0\u09cd\u09a4\u09a8|\u09ac\u09a6\u09b2|\u09af\u09cb\u0997|\u09b8\u09b0\u09be\u0993|\u09ae\u09c1\u099b|\u09a0\u09bf\u0995 \u0995\u09b0|\u09b0\u0982|\u09ac\u09be\u099f\u09a8|\u09ac\u09a1\u09bc|\u099b\u09cb\u099f|\u0986\u09b0\u0993|\u09ab\u09bf\u099a\u09be\u09b0|\u09b8\u09c1\u09a8\u09cd\u09a6\u09b0`,'i');
+function bldIntent(text,c){const t=String(text||'').trim();if(!t||t.length>4000)return false;if(/^\/chat\b/i.test(t))return false;if(/^\/build\b/i.test(t))return true;
+ const last=[...c.msgs].slice(0,-2).reverse().find(m=>m.role==='assistant');
+ if(last&&last.bld&&c.proj&&Object.keys(c.proj.files||{}).length&&t.length<700&&!BLD_NOT.test(t)&&BLD_MOD.test(t))return true;
+ if(BLD_NOT.test(t)||BLD_Q.test(t))return false;return BLD_NEW.test(t)}
+const BLD_SYS=`You are the MS-@i Builder: a careful senior front-end engineer who builds and edits small, polished web apps that run in a sandboxed preview on a phone.
+
+OUTPUT FORMAT (strict, a program reads it):
+1. First a plan in 2-4 short lines (what you will build, key features).
+2. Then every file you create or rewrite, complete, like this:
+<file path="index.html">
+...full file content...
+</file>
+3. For small changes to an existing file use exact find/replace instead of rewriting:
+<edit path="index.html"><find>exact text that appears once</find><replace>new text</replace></edit>
+4. Finally one or two sentences telling the user what you built or changed, in the user's language (Bangla if they write Bangla).
+Never wrap files in markdown fences. Never output anything else between the blocks. Use only plain file names (index.html, style.css, script.js). Prefer one self-contained index.html with inline <style> and <script> unless the app is large.
+
+RUNTIME RULES (the preview sandbox enforces them):
+- Plain HTML, CSS and JavaScript only. No build step, no npm, no modules from other hosts, no eval() or new Function().
+- External libraries only from https://cdnjs.cloudflare.com with an exact pinned version, loaded by <script src>. No other CDN, no Google Fonts, no remote images: use emoji, inline SVG, CSS gradients or data: URIs.
+- Do not use inline event attributes (onclick=...). Use addEventListener inside a script.
+- localStorage, sessionStorage and cookies are not available in the sandbox: wrap any use in try/catch and keep state in memory so the app works without them.
+- Do not call other websites' APIs unless the user asked; handle failures with a visible message.
+
+QUALITY BAR:
+- Mobile first: <meta name="viewport" content="width=device-width,initial-scale=1">, fluid layout, touch targets at least 44px, no horizontal scroll, safe spacing.
+- Looks designed, not default: a clear type scale, one accent colour, consistent spacing, rounded cards, subtle transitions, and a working dark mode via prefers-color-scheme.
+- Complete behaviour: every button works, inputs are validated, empty and error states are shown, nothing is a placeholder. Real, relevant sample content only when it helps.
+- Accessible: semantic elements, labels, visible focus, sufficient contrast, aria-label on icon buttons.
+- Clean code: small functions, descriptive names, no dead code, comments only where the logic is not obvious.
+- When editing an existing project keep everything that already works, change only what was asked, and keep file names. If you are unsure which exact text to find, rewrite the file instead.
+- If the request is unclear or is not about a web app, ask one short question in plain text and output no files.`;
+function bldProjText(files,cap){cap=cap||60000;let out='',left=cap;for(const [p,c] of Object.entries(files)){const s=String(c);const part='<file path="'+p+'">\n'+(s.length>left?s.slice(0,Math.max(0,left))+'\n[cut]':s)+'\n</file>\n';out+=part;left-=s.length;if(left<=0)break}return out}
+function bldParse(t){const ops=[];const re=/<(file|edit)\s+path=["']([^"']+)["']\s*>([\s\S]*?)<\/\1>/g;let m;
+ while((m=re.exec(String(t||'')))){const kind=m[1],path=m[2].trim().replace(/^\.?\//,''),body=m[3];if(!/^[\w\-./]{1,60}$/.test(path)||path.includes('..'))continue;
+  if(kind==='file'){let c=body.replace(/^\r?\n/,'').replace(/\r?\n$/,'');c=c.replace(/^\s*```[a-z]*\r?\n/,'').replace(/\r?\n```\s*$/,'');ops.push({k:'file',path,content:c})}
+  else{const pairs=[];const pr=/<find>([\s\S]*?)<\/find>\s*<replace>([\s\S]*?)<\/replace>/g;let q;while((q=pr.exec(body)))pairs.push([q[1].replace(/^\r?\n|\r?\n$/g,''),q[2].replace(/^\r?\n|\r?\n$/g,'')]);if(pairs.length)ops.push({k:'edit',path,pairs})}}
+ return ops}
+function bldApply(files,ops){const out={...files},notes=[];let n=0;
+ for(const o of ops){if(o.k==='file'){out[o.path]=o.content;n++;continue}
+  if(out[o.path]==null){notes.push('Edit target file not found: '+o.path);continue}
+  let s=out[o.path];for(const [f,r] of o.pairs){const i=f?s.indexOf(f):-1;if(i<0){notes.push('Edit failed, the find text is not in '+o.path+': '+f.slice(0,70));continue}if(s.indexOf(f,i+1)>=0){notes.push('Edit is ambiguous, the find text appears more than once in '+o.path+': '+f.slice(0,70));continue}s=s.slice(0,i)+r+s.slice(i+f.length);n++}out[o.path]=s}
+ return {files:out,notes,n}}
+function bldBundle(files){const names=Object.keys(files);const main=names.includes('index.html')?'index.html':names.find(n=>/\.html?$/i.test(n));if(!main)return '';let h=files[main];
+ h=h.replace(/<link\b[^>]*rel=["']?stylesheet["']?[^>]*>/gi,m=>{const mm=/href=["']([^"']+)["']/i.exec(m);const f=mm&&files[mm[1].replace(/^\.?\//,'')];return f!=null?'<style>\n'+f+'\n</style>':m});
+ h=h.replace(/<script\b([^>]*?)\bsrc=["']([^"']+)["']([^>]*)><\/script>/gi,(m,a,src,b)=>{const f=files[src.replace(/^\.?\//,'')];return f!=null?'<script'+a+b+'>\n'+f.replace(/<\/script/gi,'<\\/script')+'\n<\/script>':m});return h}
+const bldBn=t=>/[\u0980-\u09ff]/.test(t||'');
+async function builderRun(c,am,um,text){
+ const ctrl=new AbortController();setBusy(c,ctrl);
+ renderThread();save();const ai=c.msgs.length-1;
+ let raf=0;const paint=()=>{if(raf)return;raf=setTimeout(()=>requestAnimationFrame(()=>{raf=0;if(cur()===c)updateMsgEl(ai)}),70)};
+ const status=s=>{am.status=s;paint()};const bn=bldBn(text);
+ const tsk=taskStart(c,am);am.bld=true;am.streaming=true;
+ try{
+  const sys=[BLD_SYS,`Today is ${new Date().toDateString()}.`].join('\n');
+  const first0=effTier(c);const first=first0==='auto'?'ultra':first0;
+  const chain=[first,...['ultra','fast','mini'].filter(t=>t!==first)].filter(t=>resolveTier(t));
+  if(!chain.length)throw new Error('No AI model connected');
+  const callModel=async msgs=>{let lastE=null;for(const t of chain){try{am.tier=t;const r=await llm({tier:t,system:sys,messages:msgs,signal:ctrl.signal,maxTokens:8000,onDelta:tt=>status((bn?'\u09ab\u09be\u0987\u09b2 \u09b2\u09c7\u0996\u09be \u09b9\u099a\u09cd\u099b\u09c7... ':'Writing files... ')+Math.round(tt.length/1000)+'k')});am.model=modelLabel(r.pname,r.model);return r}catch(e){if(e.name==='AbortError'||ctrl.signal.aborted)throw e;lastE=e;log('Builder tier '+t+' failed: '+e.message,'e')}}throw lastE||new Error('No AI model connected')};
+  c.proj=c.proj&&c.proj.files?c.proj:{files:{},rev:0,snaps:[]};
+  let files={...c.proj.files};const had=Object.keys(files).length>0;
+  const first_msg=(had?'CURRENT PROJECT (revision '+c.proj.rev+'). Change it as asked and keep everything that already works:\n'+bldProjText(files)+'\n':'')+'USER REQUEST:\n'+text.replace(/^\/build\s*/i,'');
+  let msgs=[{role:'user',content:first_msg}],issues=[],reply='',ops=[],changed=false,chk=null;
+  for(let round=0;round<4;round++){
+   status(round?(bn?'\u09b8\u09ae\u09b8\u09cd\u09af\u09be \u09a0\u09bf\u0995 \u0995\u09b0\u09be \u09b9\u099a\u09cd\u099b\u09c7... ':'Fixing problems... ')+round:(bn?'\u09aa\u09b0\u09bf\u0995\u09b2\u09cd\u09aa\u09a8\u09be \u0993 \u0995\u09cb\u09a1...':'Planning and writing...'));
+   const r=await callModel(msgs);reply=r.text||'';ops=bldParse(reply);
+   if(!ops.length){if(!round){am.content=reply.trim()||'_(No answer returned)_';am.bld=false;return}break}
+   const ap=bldApply(files,ops);files=ap.files;if(ap.n)changed=true;
+   status(bn?'\u09aa\u09cd\u09b0\u09bf\u09ad\u09bf\u0989\u09a4\u09c7 \u09aa\u09b0\u09c0\u0995\u09cd\u09b7\u09be \u099a\u09b2\u099b\u09c7...':'Testing in the preview...');
+   const html=bldBundle(files);chk=html?await pvCheck(html):{errs:[],loaded:false,none:true};
+   issues=[...ap.notes,...(chk.none?['There is no .html file. Create index.html.']:chk.errs),...(chk.none||chk.loaded?[]:['The page did not finish loading (a script may hang or a library failed to load).'])];
+   if(!issues.length||round>=3)break;
+   msgs=[...msgs,{role:'assistant',content:reply},{role:'user',content:'The automatic preview test reported these problems:\n- '+issues.join('\n- ')+'\n\n'+(ap.notes.length?'CURRENT FILES after your last answer:\n'+bldProjText(files,30000)+'\n':'')+'Fix them now. Use <edit> for small fixes (the find text must match the current file exactly) or <file> to rewrite a file. Output only the changed files and one short sentence.'}]}
+  if(changed){const snaps=(c.proj.snaps||[]);snaps.push({t:Date.now(),files:c.proj.files});c.proj.snaps=snaps.slice(-3);if(JSON.stringify(c.proj.snaps).length>300000)c.proj.snaps=snaps.slice(-1);c.proj.files=files;c.proj.rev=(c.proj.rev||0)+1}
+  const html=bldBundle(files);
+  let sum=reply.replace(/<(file|edit)\s+path=[\s\S]*?<\/\1>/g,'').replace(/\n{3,}/g,'\n\n').trim().slice(0,700);
+  const list=Object.entries(files).map(([p,s])=>'`'+p+'` ('+(s.length/1024).toFixed(1)+' KB)').join(', ');
+  const ok=!issues.length;
+  const flag=ok?(bn?'\u2705 \u09aa\u09b0\u09c0\u0995\u09cd\u09b7\u09be\u09af\u09bc \u0995\u09cb\u09a8\u09cb \u09a4\u09cd\u09b0\u09c1\u099f\u09bf \u0986\u09b8\u09c7\u09a8\u09bf\u0964':'\u2705 Tested: it loaded with no errors.'):(bn?'\u26a0\ufe0f \u0995\u09bf\u099b\u09c1 \u09b8\u09ae\u09b8\u09cd\u09af\u09be \u09ac\u09be\u0995\u09bf \u0986\u099b\u09c7: ':'\u26a0\ufe0f Still reporting: ')+issues.slice(0,3).map(x=>x.slice(0,140)).join(' \u00b7 ');
+  am.content=(sum||(bn?'\u09a4\u09c8\u09b0\u09bf \u09b9\u09af\u09bc\u09c7 \u0997\u09c7\u099b\u09c7\u0964':'Done.'))+'\n\n**'+(bn?'\u09ab\u09be\u0987\u09b2':'Files')+':** '+list+' \u00b7 v'+c.proj.rev+'\n'+flag+'\n'+(bn?'\u09a8\u09bf\u099a\u09c7\u09b0 **Preview** \u099a\u09be\u09aa\u09b2\u09c7 \u099a\u09be\u09b2\u09bf\u09af\u09bc\u09c7 \u09a6\u09c7\u0996\u09a4\u09c7 \u09aa\u09be\u09b0\u09ac\u09c7, **Save** \u09a6\u09bf\u09af\u09bc\u09c7 \u09a1\u09be\u0989\u09a8\u09b2\u09cb\u09a1 \u0995\u09b0\u09cb\u0964 \u09ac\u09a6\u09b2\u09be\u09a4\u09c7 \u099a\u09be\u0987\u09b2\u09c7 \u09b6\u09c1\u09a7\u09c1 \u09ac\u09b2\u09cb \u0995\u09c0 \u09ac\u09a6\u09b2\u09be\u09ac\u09c7\u0964':'Tap **Preview** below to run it and **Save** to download. To change something, just tell me what.')+'\n\n```html\n'+html.replace(/^```/gm,'\u200b```')+'\n```'
+ }catch(e){if(e.name==='AbortError'||ctrl.signal.aborted){am.error=am.content?'':'Stopped'}else{am.error=friendlyErr(e.message);log('Builder failed: '+e.message,'e')}}
+ finally{clearTimeout(raf);am.streaming=false;am.status='';taskEnd(tsk,ctrl.signal.aborted?'cancelled':am.error?'failed':'done',am.error);clearBusy(c,ctrl);save();if(cur()===c)refreshMsg(c,am)}}
+
 async function send(text,attachments,opt){attachments=Array.isArray(attachments)?attachments:[];opt=opt&&typeof opt==='object'?opt:{};text=text==null?'':String(text);if((attachments||[]).some(a=>a.kind==='doc'&&!a.text)){toast('A file is still being read; try again in a moment');return}
  if(text&&!opt.share&&!opt.brief){captureMemory(text,cur()?.id);queueMemory(text,cur()?.id)}
  const deep=!!text&&(opt.deep??S.settings.deep);
@@ -3706,8 +3885,8 @@ async function send(text,attachments,opt){attachments=Array.isArray(attachments)
  if(S.settings.deep&&!opt.keepDeep){S.settings.deep=false;updateGlobe()}
  const c=ensureChat(text||attachments[0]?.name||'Attachment');
  const docs=attachments.filter(a=>a.kind==='doc');
- const imgP=!deep&&!attachments.length&&IMG_RE.test(text||'')?provs('model').filter(p=>p.imageModel||/^https?:\/\/api\.openai\.com/i.test(p.base||'')).find(p=>p.format==='openai'&&p.key&&p.enabled!==false&&approvedOk(p)):null;
- if(imgP){const um={id:uid(),role:'user',content:text,t:Date.now()},ia={id:uid(),role:'assistant',content:'',status:'Making image...',t:Date.now()};c.msgs.push(um,ia);c.up=Date.now();const ctrl=new AbortController();setBusy(c,ctrl);inp.value='';inp.style.height='auto';drawQA();try{localStorage.removeItem(KEY+'.draft')}catch{}save();renderThread();
+ const imgP=!deep&&!attachments.length&&IMG_RE.test(text||'')?provs('model').filter(p=>p.imageModel||/^https?:\/\/api\.openai\.com/i.test(p.base||'')).find(p=>(p.format==='openai'||(p.format==='gemini'&&p.imageModel))&&p.key&&p.enabled!==false&&approvedOk(p)):null;
+ if(imgP){const um={id:uid(),role:'user',content:text,t:Date.now()},ia={id:uid(),role:'assistant',content:'',status:'Making image...',t:Date.now()};c.msgs.push(um,ia);c.up=Date.now();const ctrl=new AbortController();setBusy(c,ctrl);inp.value='';inp.style.height='auto';drawQA();try{localStorage.removeItem(KEY+'.draft')}catch(e){logErr(e)}save();renderThread();
   const itk=taskStart(c,ia);try{ia.genImg=await makeImage(text,imgP,ctrl.signal);ia.content=`Image made with ${imgP.name}.`;ia.model=imgP.name}catch(e){ia.error=e.name==='AbortError'?'Stopped':String(e.message||e).slice(0,160);log('Image: '+ia.error,'e')}
   finally{clearBusy(c,ctrl);ia.status='';taskEnd(itk,ia.error?'failed':'done',ia.error);save();if(cur()===c)refreshMsg(c,ia)}return}
  const um={id:uid(),role:'user',content:text,atts:attachments.map(a=>a.kind==='img'?a:{kind:'doc',name:a.name}),docText:capText(opt.docText??r6RashedDocs(docs,text),60000),pageRaw:opt.pageRaw||undefined,t:Date.now()};c.msgs.push(um);
@@ -3715,6 +3894,7 @@ async function send(text,attachments,opt){attachments=Array.isArray(attachments)
  inp.value='';inp.style.height='auto';drawQA();draftDrop();atts=[];renderAtts();
  const hist=trimHist((()=>{const a=c.msgs.slice(0,-1),o=[];for(let i=0;i<a.length;i++){const m=a[i],n=a[i+1];if(m.role==='assistant'&&!(m.content||'').trim())continue;if(m.role==='user'&&n&&n.role==='assistant'&&!(n.content||'').trim()&&!n.streaming&&!n.job&&!n.genImg){i++;continue}o.push(m)}return o})());const hs0=hist.slice(0,-1),histStr=(hs0.length>6&&hs0[0].role==='user'?'topic: '+(hs0[0].content||'').slice(0,200)+'\n':'')+hs0.slice(-6).map(m=>`${m.role}: ${(m.content||'').slice(0,300)}`).join('\n');
  const ctrl=new AbortController();setBusy(c,ctrl);
+ if(!deep&&text&&!opt.share&&!opt.brief&&!attachments.length&&bldIntent(text,c)){clearBusy(c,ctrl);await builderRun(c,am,um,text);return}
  // Links typed in the message: read those exact pages, so answers come from that site
  const links=[...new Set(((text||'').match(/https?:\/\/[^\s)\]>"']+/g)||[]).map(u=>u.replace(/[.,;:!?।॥…’”]+$/,'')).filter(u=>u.length>8))].slice(0,2);
  if(links.length&&!deep&&!opt.share){am.status='Reading the link...';updateMsgEl(c.msgs.length-1);
@@ -3733,7 +3913,7 @@ async function send(text,attachments,opt){attachments=Array.isArray(attachments)
   let ctx='';let enumQ=false;let qParts=1;let sNote='';let ambigQ='';
   const all=allSkills();const recent=hist.slice(-3).map(m=>(m.content||'').slice(0,1500)).join('\n');let picked=pickSkills(text+'\n'+recent,all,2);let full=[];
   const tres=await toolRoute(intent,text,recent,ctrl.signal,status);const lib=(tres&&tres.hits)||(text&&!isChitChat(text)?searchLibrary(text+' '+recent.slice(-300)):[]);if(lib.length){am.lib=lib.map(x=>({name:x.name,part:x.part,text:x.text.slice(0,700)}))}
-  if(text&&(opt.web||needsSearch(text,false))){const r=await (opt.brief&&opt.brief.length>2?researchBrief(opt.brief,ctrl.signal,status,histStr,pickSkills(text+'\n'+recent,all,6),opt.queriesN||3):r5LipiMulti((()=>{try{return r5LipiFollow(hist,text,null)}catch(e){return null}})(),text,ctrl.signal,status,histStr,pickSkills(text+'\n'+recent,all,6),opt.queriesN||3));if(r.skills)picked=[...new Set([...r.skills,...picked])].slice(0,2);full=r.sources;try{R5L_LAST.src=r.sources}catch(e){}try{R7D.c=r.intent||null}catch(e){}enumQ=!!r.intent?.enum;qParts=r.parts||1;ambigQ=r.parts>1?'':(r.ambig||'');if(!r.sources.length&&r.failed?.length)sNote='Web search failed ('+r.failed.join(', ')+'), so this answer is not based on live sources.';
+  if(text&&(opt.web||needsSearch(text,false))){const r=await (opt.brief&&opt.brief.length>2?researchBrief(opt.brief,ctrl.signal,status,histStr,pickSkills(text+'\n'+recent,all,6),opt.queriesN||3):r5LipiMulti((()=>{try{return r5LipiFollow(hist,text,null)}catch(e){return null}})(),text,ctrl.signal,status,histStr,pickSkills(text+'\n'+recent,all,6),opt.queriesN||3));if(r.skills)picked=[...new Set([...r.skills,...picked])].slice(0,2);full=r.sources;try{R5L_LAST.cid=c.id;R5L_LAST.src=r.sources}catch(e){}try{R7D.c=r.intent||null}catch(e){}enumQ=!!r.intent?.enum;qParts=r.parts||1;ambigQ=r.parts>1?'':(r.ambig||'');if(!r.sources.length&&r.failed?.length)sNote='Web search failed ('+r.failed.join(', ')+'), so this answer is not based on live sources.';
    am.sources=r.sources.map(x=>({title:x.title,url:x.url,ts:x.ts||null,trust:x.trust,kind:x.kind,full:!!x.full,snip:String(x.text||'').slice(0,400)}));am.queries=r.queries;paint();
    ctx=r.sources.length?`Web search results (retrieved ${new Date().toISOString().slice(0,16).replace('T',' ')} UTC):\n\n`+r5TaslimTrim(r.sources,text,r).map((s,k)=>`[${k+1}] ${s.part?'(question '+s.part+') ':''}${s.title}\nURL: ${s.url}\nSite: ${dom(s.url)} (${s.kind}, trust ${s.trust}/100) · ${s.full?'full page read':'SNIPPET ONLY, not verified from the full page'}${s.ts?`\nPublished: ${new Date(s.ts).toISOString().slice(0,10)}`:'\nPublished: unknown'}\n${r5SajidPick(s,k,r,text)}`).join('\n\n')+srchNotes(r,text):r.failed?.length?'Web search FAILED ('+r.failed.join(', ')+'): nothing was retrieved. Say plainly that the web search failed and why, answer only from your own knowledge, and mark it as possibly outdated.':'Web search returned no usable results.'+srchNotes(r,text);if(r.err)am.notice='Check your search API key, quota or connection in Settings → Search.'}
   const hasWeb=!!ctx;if(lib.length)ctx=(ctx?ctx+'\n\n':'')+'From the user’s own files (cite as [L1], [L2]…):\n\n'+lib.map((x,k)=>`[L${k+1}] ${x.name} · part ${x.part}\n${x.text}`).join('\n\n');
@@ -3883,8 +4063,8 @@ function r6RashedRead(raw,name){try{
 }catch(e){}
  return sectionMark(raw)}
 /* PDF: lines, table-like gaps, headings, paragraph breaks, [Page n] markers */
-async function r6RashedPdf(f){try{if(!pdfjs){pdfjs=await loadPdfJs();pdfjs.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs'}
- const doc=await pdfjs.getDocument({data:await f.arrayBuffer()}).promise;let out='';
+async function r6RashedPdf(f){try{const pj=await ensurePdfJs();
+ const doc=await pj.getDocument({data:await f.arrayBuffer()}).promise;let out='';
  for(let p=1;p<=Math.min(doc.numPages,80);p++){const pg=await doc.getPage(p);const tc=await pg.getTextContent();const its=tc.items.filter(i=>i.str!==undefined);
   const hs=its.map(i=>Math.abs(i.transform?i.transform[3]:i.height)||0).filter(h=>h>0).sort((a,b)=>a-b),med=hs.length?hs[hs.length>>1]:10;
   const lines=[];let cur=null;
@@ -3979,7 +4159,7 @@ function r6RashedFollow(msgs,hist,q){const idx=[];hist.forEach((m,k)=>{if(m.role
 function r6RashedSys(hist,hasWeb){try{if(!hist.some(m=>m.role==='user'&&m.docText&&/\[Attached file/.test(m.docText)))return '';
  return 'FILE Q&A: the attached file text is in the conversation under [Attached file: …] headers (several files are numbered; name the file for each fact). For questions about a file answer only from that text, and cite the place where the fact is found ([Page n], [Section n], [Sheet: name] / [Rows a-b], or the heading). Quote numbers, dates, names and units exactly as written; never round, convert or guess them, and when you calculate show the inputs. If the answer is not in the file, say “Not in the file” (in Bangla: “ফাইলে নেই”) instead of guessing. If the text starts with [Excerpt: …] only some passages were provided: say so when the answer may be in an omitted part. For tables, the “Columns” lines give each column’s type with min/max/sum/avg over all rows: use them for totals and ranges; use the listed rows for everything else and say when a figure needs rows that are not shown. Do not mix in outside knowledge unless asked, and label it as outside the file.'+(hasWeb?' Web results are also present: use the file for facts about the file and the web only for outside facts, and mark which part comes from where (“From the file” / “From the web”).':'')}catch(e){return ''}}
 /* ============ attachments ============ */
-function renderAtts(){const a=$('#atts');a.hidden=!atts.length;a.innerHTML=atts.map((x,i)=>x.kind==='img'?`<div class="att-img"><img src="${esc(x.data)}" alt=""><button class="x" data-i="${i}">✕</button></div>`:`<div class="att-file"><div>${ic('file','style="width:16px;height:16px;display:inline;vertical-align:-3px"')} ${esc(x.name.slice(0,22))} <span style="color:var(--tx3)">· ${(x.size/1048576).toFixed(1)} MB</span></div><small><i></i>${x.text?'Ready':'Reading...'}${x.raw!==undefined&&x.text?`<button class="csv-tbl" data-t="${i}">Table</button>`:''}</small><button class="x" data-i="${i}">✕</button></div>`).join('');a.querySelectorAll('.x').forEach(b=>b.onclick=()=>{atts.splice(+b.dataset.i,1);renderAtts()});a.querySelectorAll('.csv-tbl').forEach(b=>b.onclick=e=>{e.stopPropagation();openCsvTable(atts[+b.dataset.t])})}
+function renderAtts(){const a=$('#atts');const hasEd=!!(editDoc&&editDoc.d);a.hidden=!atts.length&&!hasEd;a.innerHTML=(hasEd?`<div class="edit-doc">${ic('file','style="width:14px;height:14px;flex:none"')}<span>${esc(editDoc.name||'Attached file context')}</span><button type="button" class="ed-x" aria-label="Remove attached file">✕</button></div>`:'')+atts.map((x,i)=>x.kind==='img'?`<div class="att-img"><img src="${esc(x.data)}" alt=""><button class="x" data-i="${i}">✕</button></div>`:`<div class="att-file"><div>${ic('file','style="width:16px;height:16px;display:inline;vertical-align:-3px"')} ${esc(x.name.slice(0,22))} <span style="color:var(--tx3)">· ${(x.size/1048576).toFixed(1)} MB</span></div><small><i></i>${x.text?'Ready':'Reading...'}${x.raw!==undefined&&x.text?`<button class="csv-tbl" data-t="${i}">Table</button>`:''}</small><button class="x" data-i="${i}">✕</button></div>`).join('');const edx=a.querySelector('.ed-x');if(edx)edx.onclick=()=>{editDoc=null;renderAtts()};a.querySelectorAll('.x').forEach(b=>b.onclick=()=>{atts.splice(+b.dataset.i,1);renderAtts()});a.querySelectorAll('.csv-tbl').forEach(b=>b.onclick=e=>{e.stopPropagation();openCsvTable(atts[+b.dataset.t])})}
 /* csv/tsv table view */
 function parseDelim(text,sep){const s=String(text??'').replace(/^\uFEFF/,'');const rows=[];let row=[],f='',q=false;for(let i=0;i<s.length;i++){const c=s[i];if(q){if(c==='"'){if(s[i+1]==='"'){f+='"';i++}else q=false}else f+=c}else if(c==='"'&&f===''){q=true}else if(c===sep){row.push(f);f=''}else if(c==='\r'||c==='\n'){if(c==='\r'&&s[i+1]==='\n')i++;row.push(f);rows.push(row);row=[];f=''}else f+=c}if(f!==''||row.length){row.push(f);rows.push(row)}return rows.filter(r=>!(r.length===1&&r[0]===''))}
 function csvTableHtml(text,sep){const rows=parseDelim(text,sep);const head=rows[0]||[],body=rows.slice(1),shown=body.slice(0,200);const cell=(t,h)=>`<${h}>${esc(t)}</${h}>`;return `<div class="md" style="max-height:60vh;overflow:auto;-webkit-overflow-scrolling:touch">${rows.length?`<table><thead><tr>${head.map(c=>cell(c,'th')).join('')}</tr></thead><tbody>${shown.map(r=>`<tr>${r.map(c=>cell(c,'td')).join('')}</tr>`).join('')}</tbody></table>`:''}</div>${body.length>200?`<p class="note">First 200 of ${body.length} rows</p>`:''}`}
@@ -3994,24 +4174,21 @@ function fitViewport(){const vv=window.visualViewport;const h=vv?vv.height:windo
  try{if(window.scrollY||document.documentElement.scrollTop)window.scrollTo(0,0)}catch{}}
 if(window.visualViewport){visualViewport.addEventListener('resize',fitViewport);visualViewport.addEventListener('scroll',fitViewport)}
 window.addEventListener('resize',fitViewport);window.addEventListener('focusin',()=>setTimeout(fitViewport,60));fitViewport();
-let pdfjs=null;
-const PDFJS_URL='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs';
-// SHA-256 (lowercase hex) of pdf.min.mjs 4.4.168. MUST be filled in before release.
-const PDFJS_SHA256='';
-async function loadPdfJs(){
- const res=await xf(PDFJS_URL,{},30000);
- if(!res.ok)throw new Error('pdf.js HTTP '+res.status);
- const buf=await res.arrayBuffer();
- if(!PDFJS_SHA256){log('pdf.js integrity hash not set (PDFJS_SHA256): verify before release','w')}
- else{
-  const hex=[...new Uint8Array(await crypto.subtle.digest('SHA-256',buf))].map(b=>b.toString(16).padStart(2,'0')).join('');
-  if(hex!==PDFJS_SHA256.toLowerCase())throw new Error('pdf.js integrity check failed');
+let pdfjs=null,pdfjsP=null;
+async function ensurePdfJs(){
+ if(pdfjs)return pdfjs;
+ if(!pdfjsP){
+  pdfjsP=(async()=>{
+   const mod=await import('pdfjs-dist/legacy/build/pdf.mjs');
+   mod.GlobalWorkerOptions.workerSrc=new URL('pdfjs-dist/legacy/build/pdf.worker.min.mjs',import.meta.url).href;
+   pdfjs=mod;
+   return mod;
+  })().catch(e=>{pdfjsP=null;throw e});
  }
- const url=URL.createObjectURL(new Blob([buf],{type:'text/javascript'}));
- try{return await import(/* @vite-ignore */ url)}finally{URL.revokeObjectURL(url)}
+ return pdfjsP;
 }
-async function pdfText(f){if(!pdfjs){pdfjs=await loadPdfJs();pdfjs.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs'}
- const doc=await pdfjs.getDocument({data:await f.arrayBuffer()}).promise;let out='';for(let p=1;p<=Math.min(doc.numPages,80);p++){const pg=await doc.getPage(p);const tc=await pg.getTextContent();out+=`\n[Page ${p}]\n`+tc.items.map(i=>i.str).join(' ')}if(doc.numPages>80)out+=`\n[cut: 80 of ${doc.numPages} pages shown]`;return out}
+async function pdfText(f){const pj=await ensurePdfJs();
+ const doc=await pj.getDocument({data:await f.arrayBuffer()}).promise;let out='';for(let p=1;p<=Math.min(doc.numPages,80);p++){const pg=await doc.getPage(p);const tc=await pg.getTextContent();out+=`\n[Page ${p}]\n`+tc.items.map(i=>i.str).join(' ')}if(doc.numPages>80)out+=`\n[cut: 80 of ${doc.numPages} pages shown]`;return out}
 $('#fDoc').onchange=async e=>{for(const f of e.target.files){if(f.size>20971520){toast(f.name+' is over 20 MB');continue}const a={kind:'doc',name:f.name,size:f.size,text:''};atts.push(a);renderAtts();try{const raw=/\.(pdf|docx|xlsx)$/i.test(f.name)?'':await readText(f);a.text=/\.pdf$/i.test(f.name)?await r6RashedPdf(f):/\.(docx|xlsx)$/i.test(f.name)?await r6RashedOffice(f):r6RashedRead(raw,f.name);if(/\.(csv|tsv)$/i.test(f.name))a.raw=raw;if(!a.text.replace(/\[Page \d+\]/g,'').trim())a.text='(No readable text found — the file may be scanned images)';}catch(err){a.text='';const ix=atts.indexOf(a);if(ix>=0)atts.splice(ix,1);toast('Could not read '+f.name);log('File read: '+err.message,'e')}renderAtts()}e.target.value=''};
 
 /* ============ composer menus ============ */
@@ -4091,10 +4268,10 @@ function vListen(){if(!voiceOn||vMuted||vTurnBusy||vRunning)return;
  try{vRec.start();vRunning=true;vRetry=0;vState('Listening...','listen')}catch(e){try{vRec.abort()}catch{}vRunning=false;if(++vRetry<=5)setTimeout(vListen,400);else{vState("Couldn't start the mic");vRetry=0}}
 }
 function startVoice(){if(!voiceModel()){addApi({title:'Connect your AI',hint:'Live Voice uses the best fast model from your API keys.',onDone:()=>{if(voiceModel())startVoice()}});return}voiceOn=true;stopSpeak();try{voicesReady()}catch{}r6lJ=0;r6lIdleN=0;vMuted=false;$('#voice').classList.add('show');$('#vText').textContent='';clearInterval(vTimer);vStop=false;vErrN=0;vTimer=setInterval(()=>animBars(vPhase==='listen'?.6:vPhase==='speak'?.8:.25),140);vListen()}
-function endVoice(){voiceOn=false;vTurnBusy=false;vRunning=false;clearInterval(vTimer);try{vRec&&vRec.abort()}catch{}stopSpeak();vCtrl&&vCtrl.abort();if(S.voiceChat&&cur()?.id!==S.voiceChat)renderThread();S.voiceChat=null;save();$('#voice').classList.remove('show')}
-$('.orb').onclick=()=>{if(!voiceOn||vMuted)return;if(speaking||vCtrl){stopSpeak();vCtrl&&vCtrl.abort();vCtrl=null;vTurnBusy=false;try{vRec&&vRec.abort()}catch{}setTimeout(vListen,150)}};
+function endVoice(){voiceOn=false;vTurnBusy=false;vRunning=false;clearInterval(vTimer);try{vRec&&vRec.abort()}catch(e){logErr(e)}if(nbHas('listenStop'))nbCall('listenStop',{cancel:true}).catch(()=>{});stopSpeak();vCtrl&&vCtrl.abort();if(S.voiceChat&&cur()?.id!==S.voiceChat)renderThread();S.voiceChat=null;save();$('#voice').classList.remove('show')}
+$('.orb').onclick=()=>{if(!voiceOn||vMuted)return;if(speaking||vCtrl){stopSpeak();vCtrl&&vCtrl.abort();vCtrl=null;vTurnBusy=false;try{vRec&&vRec.abort()}catch(e){logErr(e)}setTimeout(vListen,150)}};
 $('#vEnd').onclick=endVoice;$('#vMenu').onclick=endVoice;
-$('#vMute').onclick=()=>{vMuted=!vMuted;$('#vMute').classList.toggle('on',vMuted);if(vMuted){try{vRec&&vRec.abort()}catch{}vCtrl&&vCtrl.abort();stopSpeak();vState('Muted')}else{vStop=false;vErrN=0;vListen()}};
+$('#vMute').onclick=()=>{vMuted=!vMuted;$('#vMute').classList.toggle('on',vMuted);if(vMuted){try{vRec&&vRec.abort()}catch(e){logErr(e)}if(nbHas('listenStop'))nbCall('listenStop',{cancel:true}).catch(()=>{});vCtrl&&vCtrl.abort();stopSpeak();vState('Muted')}else{vStop=false;vErrN=0;vListen()}};
 
 /* ============ pages ============ */
 let stack=[],pageArg={};
@@ -4189,7 +4366,7 @@ BIND.settings=pg=>{pg.querySelector('#sWeb').onclick=e=>{S.settings.web=!S.setti
 PAGES.general=()=>`${head('General')}<div class="pb"><div class="fld"><label>THEME</label><div class="seg">${['dark','light','system'].map(t=>`<button data-th="${t}" class="${S.settings.theme===t?'on':''}">${t[0].toUpperCase()+t.slice(1)}</button>`).join('')}</div></div>
  <div class="fld"><label>APP LANGUAGE</label><div class="seg"><button data-lg="en" class="${S.settings.lang!=='bn'?'on':''}">English</button><button data-lg="bn" class="${S.settings.lang==='bn'?'on':''}">বাংলা</button></div></div>
  <div class="fld"><label>TEXT SIZE</label><div class="seg">${['small','medium','large','system'].map(t=>`<button data-fs="${t}" class="${(S.settings.font==='default'?'medium':S.settings.font)===t?'on':''}">${t[0].toUpperCase()+t.slice(1)}</button>`).join('')}</div></div>
- <div class="fld"><label>YOUR NAME</label><input class="inp" id="nm" value="${esc(S.settings.name)}" placeholder="Shown on the welcome screen"></div>${isStandalone()?'':'<button class="btn ghost" id="installApp" style="margin-top:12px">Install MS-@i App</button>'}</div>`;
+ <div class="fld"><label>YOUR NAME</label><input class="inp" id="nm" value="${esc(S.settings.name)}" placeholder="Shown on the welcome screen"></div>${(NBR||isStandalone()||(typeof __IS_NATIVE_BUILD__!=='undefined'&&__IS_NATIVE_BUILD__))?'':'<button class="btn ghost" id="installApp" style="margin-top:12px">Install MS-@i App</button>'}</div>`;
 BIND.general=pg=>{pg.querySelectorAll('[data-th]').forEach(b=>b.onclick=()=>{S.settings.theme=b.dataset.th;save();applyTheme();renderPage()});pg.querySelectorAll('[data-fs]').forEach(b=>b.onclick=()=>{S.settings.font=b.dataset.fs;save();applyTheme();renderPage()});pg.querySelectorAll('[data-lg]').forEach(b=>b.onclick=()=>{if(b.dataset.lg!==S.settings.lang)setLang(b.dataset.lg)});pg.querySelector('#nm').onchange=e=>{S.settings.name=e.target.value.trim().slice(0,40);save();toast('Saved')};const ia=pg.querySelector('#installApp');if(ia)ia.onclick=()=>triggerPwaInstall()};
 PAGES.chatset=()=>`${head('Chat')}<div class="pb"><div class="fld"><label>RESPONSE STYLE</label><div class="seg">${['concise','balanced','detailed'].map(t=>`<button data-st="${t}" class="${S.settings.style===t?'on':''}">${t[0].toUpperCase()+t.slice(1)}</button>`).join('')}</div></div>
  <div class="fld"><label>SYSTEM INSTRUCTIONS</label><textarea class="inp" id="sys" placeholder="e.g. Always answer in Bangla. I am an agriculture student.">${esc(S.settings.system)}</textarea></div><button class="btn" id="sv">Save</button></div>`;
@@ -4222,7 +4399,8 @@ function cleanImport(d){if(!d||typeof d!=='object')return d;
   r.headers=Object.fromEntries(Object.entries(r.headers&&typeof r.headers==='object'?r.headers:{}).filter(([k,v])=>/^[\w-]{1,80}$/.test(k)&&typeof v==='string'));if(r.body!=null&&typeof r.body!=='string')delete r.body;return true};
  for(const k of ['saved','notes','memory'])if(Array.isArray(d[k]))d[k]=d[k].map(fixId);
  const fixMsg=m=>{if(!m||typeof m!=='object')return m;fixId(m);if(m.genImg!==undefined&&!okImg(m.genImg))delete m.genImg;if(Array.isArray(m.atts))m.atts=m.atts.map(a=>a&&a.kind==='img'&&!okImg(a.data)?{...a,data:undefined}:a);return m};
- if(Array.isArray(d.chats))d.chats=d.chats.map(c=>fixId(c&&Array.isArray(c.msgs)?{...c,msgs:c.msgs.map(fixMsg)}:c));
+ const fixProj=pr=>{if(!pr||typeof pr!=='object'||!pr.files||typeof pr.files!=='object')return undefined;const files={};let tot=0,cnt=0;for(const [k,v] of Object.entries(pr.files)){if(typeof v!=='string'||!/^[\w\-./]{1,60}$/.test(k)||k.includes('..')||cnt>=20||tot+v.length>500000)continue;files[k]=v;tot+=v.length;cnt++}return Object.keys(files).length?{files,rev:Number(pr.rev)||0,snaps:[]}:undefined};
+ if(Array.isArray(d.chats))d.chats=d.chats.map(c=>fixId(c&&Array.isArray(c.msgs)?{...c,msgs:c.msgs.map(fixMsg),proj:fixProj(c.proj)}:c));
  if(Array.isArray(d.providers))d.providers=d.providers.filter(p=>p&&typeof p==='object').map(p=>fixId({...p,approved:false})).filter(p=>(!p.base||okBase(p.base))&&fixReq(p));
  if(Array.isArray(d.skills))d.skills=d.skills.filter(k=>k&&typeof k==='object'&&safeUrl(k.url));
  return d}
@@ -4253,9 +4431,9 @@ BIND.quick=pg=>{pg.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{S.quic
 function libTab(pg){const size=S.library.reduce((a,d)=>a+(d.chars||0),0);
  pg.querySelector('#sl').innerHTML=`<div class="row">${ic('book')}<span class="t"><b>Use my library in answers</b></span><button class="tg ${S.settings.libOn!==false?'on':''}" id="lo"></button></div>
  <button class="btn" id="la" style="margin-top:14px">+ Add files</button>
- ${S.library.length?`<div class="lbl">${S.library.length} FILES · ${(size/1e6).toFixed(1)} MB</div>`+S.library.map(d=>`<div class="skc"><span class="t"><b>${esc(d.name)}</b><small>${(d.chars/1000).toFixed(0)}k characters · ${when(d.added)}</small></span><button class="ib" data-d="${d.id}" aria-label="Delete">${ic('trash')}</button></div>`).join(''):'<div class="empty">Add PDF, TXT or MD files. MS-@i will answer from them.</div>'}`;
+ ${S.library.length?`<div class="lbl">${S.library.length} FILES · ${(size/1e6).toFixed(1)} MB</div>`+S.library.map(d=>`<div class="skc"><span class="t"><b>${esc(d.name)}</b><small>${(d.chars/1000).toFixed(0)}k characters · ${when(d.added)}</small></span><button class="ib" data-d="${d.id}" aria-label="Delete">${ic('trash')}</button></div>`).join(''):'<div class="empty">Add PDF, DOCX, XLSX, TXT or MD files. MS-@i will answer from them.</div>'}`;
  pg.querySelector('#lo').onclick=e=>{S.settings.libOn=S.settings.libOn===false;save();e.currentTarget.classList.toggle('on',S.settings.libOn!==false)};
- pg.querySelector('#la').onclick=()=>{const f=document.createElement('input');f.type='file';f.multiple=true;f.accept='.pdf,.txt,.md,.csv,.json,.html,.htm,text/*,application/pdf';f.onchange=async()=>{toast('Reading…');await addLibraryFiles([...f.files]);renderPage()};f.click()};
+ pg.querySelector('#la').onclick=()=>{const f=document.createElement('input');f.type='file';f.multiple=true;f.accept='.pdf,.docx,.xlsx,.txt,.md,.csv,.json,.html,.htm,text/*,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';f.onchange=async()=>{toast('Reading…');await addLibraryFiles([...f.files]);renderPage()};f.click()};
  pg.querySelectorAll('[data-d]').forEach(b=>b.onclick=async()=>{const d=S.library.find(x=>x.id===b.dataset.d);if(await dialog({title:`Remove ${d.name}?`,ok:'Remove',danger:true})){S.library=S.library.filter(x=>x!==d);save();renderPage()}})}
 PAGES.brief=()=>`${head('Daily Brief')}<div class="pb"><div class="fld"><label>TOPICS</label><div class="qrow" style="margin:0 0 10px">${S.brief.topics.map((t,i)=>`<button class="chip on" data-x="${i}">${esc(t)} ✕</button>`).join('')||'<span class="note" style="margin:0">No topics yet</span>'}</div>
  <div style="display:flex;gap:8px"><input class="inp" id="bt" placeholder="e.g. Bangladesh news, AI, Agriculture" style="flex:1"><button class="sbtn" id="ba">Add</button></div></div>
@@ -4376,6 +4554,7 @@ PAGES.connect=a=>{const p=a.id?S.providers.find(x=>x.id===a.id):null;const type=
  <div class="fld"><label>NAME</label><input class="inp" id="cn" value="${esc(a.name??p?.name??'')}" placeholder="e.g. My OpenRouter, Groq, Tavily"></div>
  ${f.id!=='browser'?`<div class="fld"><label>API BASE URL</label><input class="inp" id="cb" value="${esc(base)}" autocapitalize="off" spellcheck="false"></div>
  <div class="fld"><label>API SECRET KEY ${type==='crawl'&&f.id==='jina'?'(optional)':''}</label><div class="kw"><input class="inp" id="ck" type="password" value="${esc(a.key??p?.key??'')}" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="Paste key"><button id="eye" aria-label="Show key">${ic('eyeoff')}</button></div></div>`:''}
+ ${type==='model'&&(f.id==='openai'||f.id==='gemini')?`<div class="fld"><label>IMAGE MODEL · optional</label><input class="inp" id="cim" value="${esc(a.imageModel??p?.imageModel??'')}" placeholder="${f.id==='gemini'?'e.g. imagen-3.0-generate-002':'e.g. gpt-image-1'}" autocapitalize="off" spellcheck="false"></div>`:''}
  ${type==='voice'&&f.id==='openai-tts'?`<div class="fld"><label>TTS MODEL · VOICE</label><div style="display:flex;gap:8px"><input class="inp" id="cm" value="${esc(p?.model||'tts-1')}"><input class="inp" id="cv" value="${esc(p?.voice||'alloy')}"></div></div>`:''}
  <div class="tst"><button class="sbtn" id="ct">Test Connection</button><span id="cr" style="font-size:calc(17px*var(--k))">${p?.status==='ok'&&p.ms?`<span class="st ok">${p.ms}ms OK</span>`:p?.lastError?`<span class="st bad" style="white-space:normal">${esc(p.lastError.slice(0,80))}</span>`:''}</span></div>
  <button class="btn" id="cs" style="margin-top:34px">Save &amp; Connect</button>
@@ -4383,11 +4562,11 @@ PAGES.connect=a=>{const p=a.id?S.providers.find(x=>x.id===a.id):null;const type=
  <p class="note">Keys stay on this device and go only to the provider you choose.</p>
  ${type==='search'&&/brave|youcom/.test(f.id)?'<p class="note" style="color:var(--warn)">Some APIs block calls from a browser (CORS). If Test fails with “Network/CORS”, use Tavily, Serper or Exa on the phone.</p>':''}</div>`};
 BIND.connect=(pg,a)=>{const p=a.id?S.providers.find(x=>x.id===a.id):null;const val=s=>pg.querySelector(s)?.value?.trim()??'';
- const keep=()=>({...a,name:val('#cn'),key:pg.querySelector('#ck')?.value.trim(),base:pg.querySelector('#cb')?val('#cb'):undefined});
+ const keep=()=>({...a,name:val('#cn'),key:pg.querySelector('#ck')?.value.trim(),base:pg.querySelector('#cb')?val('#cb'):undefined,imageModel:pg.querySelector('#cim')?val('#cim'):undefined});
  pg.querySelectorAll('[data-type]').forEach(b=>b.onclick=()=>{pageArg.connect={type:b.dataset.type,name:val('#cn'),key:pg.querySelector('#ck')?.value.trim()};renderPage()});
  pg.querySelector('#cf').onchange=e=>{const k=keep();const t=a.type||p?.type||'model';pageArg.connect={...k,type:t,format:e.target.value,base:undefined};renderPage()};
  const eye=pg.querySelector('#eye');if(eye)eye.onclick=()=>{const k=pg.querySelector('#ck');k.type=k.type==='password'?'text':'password';eye.innerHTML=ic(k.type==='password'?'eyeoff':'eye')};
- const build=()=>{const type=a.type||p?.type||'model';const format=val('#cf');const o=p?{...p}:{id:uid(),type,enabled:true};Object.assign(o,{format,name:val('#cn')||fmtName(type,format),base:pg.querySelector('#cb')?val('#cb'):'',key:pg.querySelector('#ck')?.value.trim()||''});if(pg.querySelector('#cm')){o.model=val('#cm');o.voice=val('#cv')}return o};
+ const build=()=>{const type=a.type||p?.type||'model';const format=val('#cf');const o=p?{...p}:{id:uid(),type,enabled:true};Object.assign(o,{format,name:val('#cn')||fmtName(type,format),base:pg.querySelector('#cb')?val('#cb'):'',key:pg.querySelector('#ck')?.value.trim()||''});if(pg.querySelector('#cim')){const im=val('#cim');if(im)o.imageModel=im;else delete o.imageModel}if(pg.querySelector('#cm')){o.model=val('#cm');o.voice=val('#cv')}return o};
  pg.querySelector('#ct').onclick=async()=>{const o=build();if(plainHttpBad(o.base)){toast(HTTP_MSG);return}const need=!(o.type==='voice'&&o.format==='browser')&&!(o.format==='jina');if(need&&!o.key){toast('Paste the API key first');return}pg.querySelector('#cr').innerHTML='<span class="st sb">Testing...</span>';const r=await testProv(o,(d,n)=>{pg.querySelector('#cr').innerHTML=`<span class="st sb">Checking models ${d}/${n}</span>`},{user:true});if(p)Object.assign(p,o);else a._tested=o;pg.querySelector('#cr').innerHTML=r.ok?`<span class="st ok">${r.total?`${r.n} of ${r.total} models work`:r.ms+'ms OK'}</span>`:`<span class="st bad" style="white-space:normal">${esc(r.err.slice(0,90))}</span>`};
  pg.querySelector('#cs').onclick=async()=>{let o=build();if(plainHttpBad(o.base)){toast(HTTP_MSG);return}const need=!(o.type==='voice'&&o.format==='browser')&&!(o.format==='jina');if(need&&!o.key){toast('Paste the API key first');return}
   if(a._tested&&a._tested.key===o.key&&a._tested.base===o.base){o={...a._tested,name:o.name}}
@@ -4449,7 +4628,7 @@ function unionInto(t,h){const key=x=>x&&x.id!==undefined?'i'+x.id:'j'+JSON.strin
  if(h.cur&&(h.chats||[]).some(c=>c.id===h.cur)&&t.chats.some(c=>c.id===h.cur))t.cur=h.cur}
 // what the user did while the slow read was pending is merged into what was stored, then saved
 async function lateFinish(){const h=lateHeld;if(!h)return;lateHeld=null;unionInto(S,h);renderThread();updateModelBtn()}
-async function afterUnlock(){if(S.lock&&!pinKey&&S.chatsEnc)return;if(needFix&&!S.chatsEnc){needFix=false;fixJobs()}await tpOpen();recoverTasks();await lateFinish()}
+async function afterUnlock(){if(S.lock&&!pinKey&&S.chatsEnc)return;if(needFix&&!S.chatsEnc){needFix=false;fixJobs()}await tpOpen();recoverTasks();await lateFinish();setTimeout(autoResume,400)}
 async function lateApply(v){const cur=S;const r=await readState(v);if(!r){useIDB=false;readBad=true;return}
  const lib=cur.library;applyLoaded(r.raw);if(lib&&lib.length&&!(S.library||[]).length&&!pendingLibEnc)S.library=lib;
  needFix=needFix||!!S.chatsEnc;lateHeld=cur;if(S.lock&&!bootUnlocked)return;if(S.lock)await unlockKeys();await afterUnlock()}

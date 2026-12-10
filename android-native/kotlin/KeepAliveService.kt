@@ -42,7 +42,8 @@ class KeepAliveService : Service() {
         )
 
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_msai)
+            .setColor(0xFFFF5A1F.toInt())
             .setContentTitle(title)
             .setContentText("Keeping MS-@i active while finishing your task")
             .setOngoing(true)
