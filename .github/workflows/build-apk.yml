@@ -58,7 +58,7 @@ jobs:
       - name: Verify TypeScript
         run: npm run lint
 
-      - name: Search pipeline tests (offline: ranking, normalisation, provider failover, caching)
+      - name: Search pipeline tests (offline) — ranking, normalisation, provider failover, caching
         run: npm run test:search:unit
 
       - name: 1. Build Website & PWA Bundle (Isolated in dist/)
