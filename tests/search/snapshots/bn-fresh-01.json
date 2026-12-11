@@ -1,0 +1,62 @@
+{
+ "q": "আজ বাংলাদেশ ব্যাংকের রেপো রেট কত?",
+ "_note": "DEMO snapshot (hand-written) so the harness runs end to end. Replace with a real recorded snapshot — see tests/search/README.md.",
+ "all": [
+  {
+   "title": "Monetary Policy Statement — Bangladesh Bank",
+   "url": "https://www.bb.org.bd/en/index.php/monetarypolicy/mps",
+   "text": "The policy repo rate has been kept unchanged at 10.00 percent in the latest Monetary Policy Statement.",
+   "date": "2026-12-01",
+   "rank": 0,
+   "prov": "Serper",
+   "q": "বাংলাদেশ ব্যাংক রেপো রেট ২০২৬"
+  },
+  {
+   "title": "BB keeps repo rate unchanged",
+   "url": "https://www.thedailystar.net/business/news/bb-keeps-repo-rate-unchanged",
+   "text": "Bangladesh Bank on Monday kept its policy repo rate at 10 percent, citing easing inflation.",
+   "date": "2026-12-02",
+   "rank": 1,
+   "prov": "Tavily",
+   "q": "বাংলাদেশ ব্যাংক রেপো রেট"
+  },
+  {
+   "title": "রেপো রেট অপরিবর্তিত",
+   "url": "https://www.banglanews24.com/economics/news/bb-repo-rate",
+   "text": "বাংলাদেশ ব্যাংক নীতি সুদহার (রেপো রেট) ১০ শতাংশে অপরিবর্তিত রেখেছে।",
+   "date": "2026-12-02",
+   "rank": 2,
+   "prov": "Serper",
+   "q": "রেপো রেট বাংলাদেশ ব্যাংক"
+  },
+  {
+   "title": "Cricket: Bangladesh win series",
+   "url": "https://www.espncricinfo.com/story/bangladesh-win",
+   "text": "Bangladesh sealed the ODI series with a five-wicket win.",
+   "date": "2026-12-03",
+   "rank": 3,
+   "prov": "Serper",
+   "q": "bangladesh news today"
+  }
+ ],
+ "out": [
+  {
+   "title": "Monetary Policy Statement — Bangladesh Bank",
+   "url": "https://www.bb.org.bd/en/index.php/monetarypolicy/mps",
+   "text": "The policy repo rate has been kept unchanged at 10.00 percent in the latest Monetary Policy Statement.",
+   "date": "2026-12-01"
+  },
+  {
+   "title": "BB keeps repo rate unchanged",
+   "url": "https://www.thedailystar.net/business/news/bb-keeps-repo-rate-unchanged",
+   "text": "Bangladesh Bank on Monday kept its policy repo rate at 10 percent, citing easing inflation.",
+   "date": "2026-12-02"
+  },
+  {
+   "title": "রেপো রেট অপরিবর্তিত",
+   "url": "https://www.banglanews24.com/economics/news/bb-repo-rate",
+   "text": "বাংলাদেশ ব্যাংক নীতি সুদহার (রেপো রেট) ১০ শতাংশে অপরিবর্তিত রেখেছে।",
+   "date": "2026-12-02"
+  }
+ ]
+}

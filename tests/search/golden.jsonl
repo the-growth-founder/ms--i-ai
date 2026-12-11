@@ -1,0 +1,20 @@
+{"id":"bn-fresh-01","q":"আজ বাংলাদেশ ব্যাংকের রেপো রেট কত?","lang":"bn","type":"fresh","must_include_domains":["bb.org.bd","thedailystar.net","banglanews24.com"],"must_match":["রেপো|repo"],"no_match":["ক্রিকেট|cricket"],"max_age_days":30}
+{"id":"en-price-01","q":"current price of iPhone 16 in Bangladesh","lang":"en","type":"fresh","must_include_domains":["apple.com","startech.com.bd","daraz.com.bd"],"must_match":["৳|BDT|price"],"max_age_days":60}
+{"id":"bn-person-01","q":"মুহাম্মদ ইউনূসের সাম্প্রতিক ভূমিকা কী?","lang":"bn","type":"person_bio","must_include_domains":["thedailystar.net","prothomalo.com","bbc.com"],"must_match":["ইউনূস|Yunus","অন্তর্বর্তী|chief adviser|প্রধান উপদেষ্টা"]}
+{"id":"en-code-01","q":"Express 5 path-to-regexp wildcard route error","lang":"en","type":"code","must_include_domains":["expressjs.com","github.com","stackoverflow.com"],"must_match":["path-to-regexp|wildcard|\\*"]}
+{"id":"en-official-01","q":"Bangladesh Bank monetary policy statement 2026","lang":"en","type":"official","must_include_domains":["bb.org.bd","bangladesh-bank.org"],"must_match":["monetary policy|policy statement"]}
+{"id":"bn-list-01","q":"বাংলাদেশ ব্যাংকের সব গভর্নরের নাম ও মেয়াদ","lang":"bn","type":"enum","must_match":["গভর্নর|governor"],"min_distinct_roots":4}
+{"id":"en-academic-01","q":"effects of mobile payment adoption on household savings study","lang":"en","type":"academic","must_include_domains":["arxiv.org","doi.org","sciencedirect.com","springer.com","ncbi.nlm.nih.gov","mdpi.com"],"must_match":["savings|adoption"]}
+{"id":"bn-howto-01","q":"এনআইডি কার্ড হারিয়ে গেলে নতুন করে কীভাবে করব","lang":"bn","type":"howto","must_include_domains":["services.nidw.gov.bd","nidw.gov.bd","bdris.gov.bd"],"must_match":["এনআইডি|NID","হারিয়ে|নকল|reissue"]}
+{"id":"en-compare-01","q":"Serper vs Tavily vs Brave search API comparison pricing","lang":"en","type":"compare","must_include_domains":["serper.dev","tavily.com","brave.com"],"must_match":["price|pricing|per 1,000|credits"]}
+{"id":"bn-news-01","q":"আজকের ঢাকার আবহাওয়া","lang":"bn","type":"fresh","must_include_domains":["bmd.gov.bd","weather.com","accuweather.com"],"must_match":["তাপমাত্রা|temperature|বৃষ্টি"],"max_age_days":2}
+{"id":"en-namesake-01","q":"Michael Jordan scientist University of California Berkeley","lang":"en","type":"namesake","must_match":["Berkeley|machine learning|statistics"],"no_match":["Chicago Bulls|basketball"]}
+{"id":"bn-typo-01","q":"বাংলাদেস এর রাজধানী কোথায়","lang":"bn","type":"typo","must_match":["ঢাকা|Dhaka"],"no_match":["ক্রিকেট|cricket"]}
+{"id":"en-docs-01","q":"cloudflare workers cron trigger docs","lang":"en","type":"docs","must_include_domains":["developers.cloudflare.com"],"must_match":["cron|scheduled"]}
+{"id":"en-stat-01","q":"Bangladesh GDP growth rate 2025 World Bank","lang":"en","type":"official","must_include_domains":["worldbank.org","imf.org","bbs.gov.bd"],"must_match":["GDP|growth|percent|%"]}
+{"id":"bn-define-01","q":"লেজার প্রিন্টার কী","lang":"bn","type":"fact","must_match":["প্রিন্টার|printer","টোনার|toner|লেজার|laser"]}
+{"id":"en-forum-01","q":"flutter build apk failed gradle daemon timeout","lang":"en","type":"code","must_include_domains":["stackoverflow.com","github.com","docs.flutter.dev"],"must_match":["gradle|daemon|timeout"]}
+{"id":"bn-local-01","q":"রাজশাহীতে নতুন বিশ্ববিদ্যালয় প্রতিষ্ঠার সর্বশেষ খবর","lang":"bn","type":"news","must_include_domains":["prothomalo.com","thedailystar.net","banglanews24.com","risingbd.com"],"must_match":["রাজশাহী|Rajshahi","বিশ্ববিদ্যালয়|university"],"max_age_days":180}
+{"id":"en-multi-hop-01","q":"who is the current chairman of Bangladesh Securities and Exchange Commission","lang":"en","type":"fact","must_include_domains":["sec.gov.bd","thedailystar.net"],"must_match":["chairman|চেয়ারম্যান"]}
+{"id":"en-currency-01","q":"USD to BDT exchange rate today Bangladesh Bank","lang":"en","type":"fresh","must_include_domains":["bb.org.bd"],"must_match":["USD|taka|BDT|exchange"],"max_age_days":7}
+{"id":"bn-explanation-01","q":"সুদের হার বাড়লে মূল্যস্ফীতি কমে কেন","lang":"bn","type":"explain","must_match":["সুদ|interest","মূল্যস্ফীতি|inflation"]}

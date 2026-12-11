@@ -110,12 +110,17 @@ class MSNativeBridge(
         return false
     }
 
-    private val safeDns = Dns { hostname ->
-        val addrs = Dns.SYSTEM.lookup(hostname)
-        if (addrs.any { isBlockedAddress(it) }) {
-            throw UnknownHostException("Blocked private or reserved network address for $hostname")
+    // OkHttp's Dns is a Kotlin interface, so it cannot be built with a lambda: a SAM conversion
+    // only applies to Java interfaces. Implement it explicitly or the Kotlin compile fails with
+    // "Interface 'Dns' does not have constructors".
+    private val safeDns: Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val addrs = Dns.SYSTEM.lookup(hostname)
+            if (addrs.any { isBlockedAddress(it) }) {
+                throw UnknownHostException("Blocked private or reserved network address for $hostname")
+            }
+            return addrs
         }
-        addrs
     }
 
     private val safeHttpClient = OkHttpClient.Builder()

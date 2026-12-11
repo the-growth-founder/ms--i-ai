@@ -10,7 +10,13 @@
     "build:apk-web": "CAPACITOR_BUILD=true vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist www server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "eval:search": "node scripts/eval-search.mjs",
+    "eval:search:snapshot": "node scripts/eval-search.mjs --ranker snapshot",
+    "test:search": "node tests/search/pipeline.test.mjs && node tests/search/providers.test.mjs && node tests/search/live-crawl.test.mjs",
+    "test:search:live": "node tests/search/live-crawl.test.mjs",
+    "test:search:unit": "node tests/search/pipeline.test.mjs && node tests/search/providers.test.mjs && node tests/search/source.test.mjs",
+    "record:search": "node scripts/record-search.mjs"
   },
   "dependencies": {
     "@fontsource/hind-siliguri": "^5.3.0",

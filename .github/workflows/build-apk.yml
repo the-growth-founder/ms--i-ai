@@ -58,6 +58,9 @@ jobs:
       - name: Verify TypeScript
         run: npm run lint
 
+      - name: Search pipeline tests (offline) — ranking, normalisation, provider failover, caching
+        run: npm run test:search:unit
+
       - name: 1. Build Website & PWA Bundle (Isolated in dist/)
         run: |
           rm -rf dist
@@ -183,12 +186,30 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
+          # Capture the Gradle output and, when it fails, surface the real cause as a step
+          # annotation. The full log lives on a storage host that is not always reachable,
+          # so the compiler/dependency error is repeated in the job summary itself.
+          set +e
+          set +o pipefail
           ./gradlew assembleRelease \
             -Pandroid.injected.signing.store.file="${SIGN_KEYSTORE_PATH}" \
             -Pandroid.injected.signing.store.password="${SIGN_STORE_PASS}" \
             -Pandroid.injected.signing.key.alias="${SIGN_KEY_ALIAS}" \
             -Pandroid.injected.signing.key.password="${SIGN_KEY_PASS}" \
-            --no-daemon --stacktrace
+            --no-daemon --stacktrace 2>&1 | tee gradle-build.log
+          CODE=${PIPESTATUS[0]}
+          if [ "$CODE" -ne 0 ]; then
+            echo "### Gradle failure summary" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            grep -nE "^e: |^w: .*error|error:|FAILURE:|What went wrong|Execution failed for task|Could not (resolve|download|GET|HEAD)|Could not find|Unresolved reference|Caused by" gradle-build.log | tail -60 >> "$GITHUB_STEP_SUMMARY" || true
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            grep -E "^e: |error:|FAILURE:|What went wrong|Execution failed for task|Could not (resolve|download|GET|HEAD)|Could not find|Unresolved reference" gradle-build.log | tail -25 | while IFS= read -r line; do
+              echo "::error title=Gradle::${line//\%/\%25}"
+            done || true
+            echo "--- last 80 lines of the Gradle log ---"
+            tail -80 gradle-build.log
+          fi
+          exit "$CODE"
 
       - name: Collect, Align, Sign (if needed) & Verify MS-i-workspace.apk
         run: |
