@@ -116,9 +116,9 @@ header.top{display:grid;grid-template-columns:48px 1fr auto;align-items:center;p
 .md pre .prebar{display:flex;align-items:center;gap:6px;padding:8px 12px;background:var(--sf);border-bottom:1px solid var(--line);font-size:12px;color:var(--tx2)}
 .md pre .prelang{text-transform:uppercase;letter-spacing:.05em;font-weight:600;color:var(--tx3);font-size:11px}
 .md pre .prebar .sp{flex:1}
-.md pre .prvbtn,.md pre .dlbtn,.md pre .cpybtn{background:var(--bg2);color:var(--tx2);border:1px solid var(--line);border-radius:8px;padding:4px 10px;min-height:30px;font:inherit;font-size:12px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:4px}
+.md pre .prvbtn,.md pre .dlbtn,.md pre .pdfbtn,.md pre .cpybtn{background:var(--bg2);color:var(--tx2);border:1px solid var(--line);border-radius:8px;padding:4px 10px;min-height:30px;font:inherit;font-size:12px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:4px}
 .md pre .prvbtn{color:var(--ac);border-color:rgba(255,90,31,.35)}
-.md pre .prvbtn:hover,.md pre .dlbtn:hover,.md pre .cpybtn:hover{border-color:var(--tx3);color:var(--tx)}
+.md pre .prvbtn:hover,.md pre .dlbtn:hover,.md pre .pdfbtn:hover,.md pre .cpybtn:hover{border-color:var(--tx3);color:var(--tx)}
 .md pre .prvbtn:hover{border-color:var(--ac);color:var(--ac)}
 .md pre code{display:block;padding:12px 14px;background:none;overflow-x:auto;font-size:.88em;line-height:1.55}
 .sl .fav2{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:5px;vertical-align:-3px;margin-right:6px;background:var(--sf2);color:var(--tx2);font-size:11px;font-weight:700}
