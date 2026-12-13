@@ -102,7 +102,6 @@ const els = {
   '#app': makeEl('app', 'div'),
   '#thread': makeEl('thread', 'main'),
   '#inp': makeEl('inp', 'textarea'),
-  '#qa': makeEl('qa', 'div'),
   '#sendBtn': makeEl('sendBtn', 'button'),
   '#atts': makeEl('atts', 'div'),
   '#page': makeEl('page', 'div'),
@@ -163,7 +162,7 @@ sandbox.els = els;
 const prelude = `
 const KEY='msai.app.v2';
 const $=s=>document.querySelector(s);
-const S={lock:false,settings:{name:'',lang:'en',deep:false,web:false,tier:'fast'},quick:[{n:'Summarize',p:'Summarize:'},{n:'Explain simply',p:'Explain:'}],chats:[],cur:null};
+const S={lock:false,settings:{name:'',lang:'en',deep:false,web:false,tier:'fast'},chats:[],cur:null};
 const BN={'Top news today':'আজকের খবর'};const BNP=[];
 const I={up:'<path d="M0 0"/>'};
 const ic=(k,a='')=>'<svg '+a+'>'+k+'</svg>';
@@ -174,7 +173,7 @@ const cur=()=>S.chats.find(c=>c.id===S.cur);
 const send=(text,atts,opt)=>{
   sentCalls.push({text,opt});
   const clearInp=!!(opt&&opt.ui);
-  if(clearInp){inp.value='';inp.style.height='';inpLastH=0;inpPrevLen=0;drawQA();draftDrop();}
+  if(clearInp){inp.value='';inp.style.height='';inpLastH=0;inpPrevLen=0;draftDrop();}
 };
 `;
 
@@ -186,7 +185,7 @@ const code = [
   section('/* ============ send ============ */', 'function paintSend('),
   fn('paintSend'),
   section('let vvLast=\'\';', '/* (declared near the top:'),
-  'globalThis.__T = { S, els, renderThread, send, drawQA, resizeInp, fitViewport, startLang, TR_SKIP, draftFlush, draftDrop, getInpComposing: () => inpComposing, sentCalls: null };',
+  'globalThis.__T = { S, els, renderThread, send, resizeInp, fitViewport, startLang, TR_SKIP, draftFlush, draftDrop, getInpComposing: () => inpComposing, sentCalls: null };',
 ].join('\n\n');
 
 const ctx = vm.createContext(sandbox);
@@ -194,13 +193,15 @@ sandbox.sentCalls = sentCalls;
 vm.runInContext(code, ctx, { filename: 'composer-slice.js' });
 const T = ctx.__T;
 const inp = els['#inp'];
-const qa = els['#qa'];
 const th = els['#thread'];
+const appTsx = fs.readFileSync(path.join(ROOT, 'src/App.tsx'), 'utf8');
+const cssSrc = fs.readFileSync(path.join(ROOT, 'src/index.css'), 'utf8');
 
-/* 1. Welcome screen has zero starter shortcut buttons */
+/* 1. Welcome screen has zero starter shortcut buttons and quick-text bar is removed */
 T.renderThread();
 ok('welcome: no .starters container rendered', !/class="starters"/.test(th.innerHTML), th.innerHTML);
 ok('welcome: no .starter or data-sq buttons', !/data-sq|class="starter"/.test(th.innerHTML));
+ok('composer: no #qa / .qa quick-text container in App.tsx, CSS, or engine', !/id="qa"/.test(appTsx) && !/\.qa\b/.test(cssSrc) && !/\bdrawQA\b/.test(SRC));
 ok('welcome: keeps greeting heading', /Welcome to MS-@i/.test(th.innerHTML));
 T.S.settings.lang = 'bn';
 T.renderThread();
@@ -221,20 +222,18 @@ let enter229 = { type: 'keydown', key: 'Enter', shiftKey: false, isComposing: fa
 inp.dispatchEvent(enter229);
 ok('ime: Enter with keyCode=229 does NOT submit', sentCalls.length === 0 && !enter229.defaultPrevented);
 ok('ime: input text preserved during composition', inp.value === 'বাংলা টাইপ');
-ok('ime: #qa not rewritten mid-composition', qa._htmlSets === 0);
 
 inp.dispatchEvent({ type: 'compositionend' });
 ok('ime: compositionend clears inpComposing', T.getInpComposing() === false);
 
-/* 4. #qa avoids redundant DOM rewrites while typing long text */
-qa._htmlSets = 0;
+/* 4. Typing long text resizes cleanly without errors */
 inp.value = 'This is a 15-char test';
 for (let i = 0; i < 15; i++) {
   inp.value += 'x';
   inp.scrollHeight = 72;
   inp.dispatchEvent({ type: 'input' });
 }
-ok('qa: chips rendered once, not rewritten on every keystroke', qa._htmlSets === 1, 'sets=' + qa._htmlSets);
+ok('typing: resize sets expected height', inp.style.height === '72px', inp.style.height);
 
 /* 5. Tall text (>150px) preserves scrollTop and avoids height=auto collapse while typing */
 inp.scrollHeight = 220;

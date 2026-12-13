@@ -27,7 +27,6 @@ export default function App() {
         <footer className="comp">
           <div className="box" id="box">
             <div id="listenBar"></div>
-            <div className="qa" id="qa" hidden></div>
             <div className="atts" id="atts" hidden></div>
             <textarea id="inp" rows={1} placeholder="Ask anything..."></textarea>
             <div className="brow">
