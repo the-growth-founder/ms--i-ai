@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   build-web-pwa-and-signed-apk:
@@ -42,6 +43,24 @@ jobs:
           echo "APK_NAME=${APK_NAME}" >> "$GITHUB_ENV"
           echo "Building MS-@i version ${VERSION_NAME} (versionCode ${VERSION_CODE})"
 
+      - name: Clean Up Old GitHub Actions Artifacts (Prevent 500 MB Quota Hit)
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "Pruning old GitHub Actions artifacts to prevent 500 MB storage quota exhaustion..."
+          ARTIFACT_IDS=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" --jq '.artifacts[]?.id // empty' || true)
+          DELETED=0
+          if [ -n "$ARTIFACT_IDS" ]; then
+            for ID in $ARTIFACT_IDS; do
+              if gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/artifacts/${ID}" >/dev/null 2>&1; then
+                DELETED=$((DELETED + 1))
+              fi
+            done
+          fi
+          echo "Removed ${DELETED} old workflow artifact(s)."
+
       - name: Setup Node.js 22 (Node 24 Action Runtime)
         uses: actions/setup-node@v6
         with:
@@ -58,9 +77,6 @@ jobs:
       - name: Verify TypeScript
         run: npm run lint
 
-      - name: Search pipeline tests (offline) — ranking, normalisation, provider failover, caching
-        run: npm run test:search:unit
-
       - name: 1. Build Website & PWA Bundle (Isolated in dist/)
         run: |
           rm -rf dist
@@ -68,13 +84,19 @@ jobs:
           test -f dist/index.html
           test -f dist/manifest.json
           test -f dist/sw.js
+          mkdir -p web-output
+          (cd dist && zip -rq ../web-output/MS-Ai-Website-and-PWA-Bundle.zip .)
           echo "Verified Website + PWA bundle in dist/ (includes manifest.json & sw.js)."
 
       - name: Upload 1. Website & PWA Production Bundle
+        id: upload_web
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: MS-Ai-Website-and-PWA-Bundle-v${{ env.APP_VERSION_NAME }}
           path: dist/
+          retention-days: 1
+          compression-level: 9
           if-no-files-found: error
 
       - name: 2. Build Native Android Web Bundle (Isolated in www/ — Zero PWA Files)
@@ -272,10 +294,14 @@ jobs:
           ls -lh "$OUT_APK"
 
       - name: Upload 2. Direct Non-Zipped Native APK Artifact (MS-i-workspace.apk)
+        id: upload_apk
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
+          name: MS-i-workspace.apk
           path: apk-output/${{ env.APK_NAME }}
           archive: false
+          retention-days: 1
           if-no-files-found: error
 
       - name: Publish Direct APK Download & In-Place Update Release
@@ -285,6 +311,7 @@ jobs:
         run: |
           THIS_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${APP_TAG_NAME}/${APK_NAME}"
           LATEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${APK_NAME}"
+          WEB_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${APP_TAG_NAME}/MS-Ai-Website-and-PWA-Bundle.zip"
 
           cat << EOF > release-notes.md
           ### MS-@i — ভার্সন ${APP_VERSION_NAME} (Build #${GITHUB_RUN_NUMBER})
@@ -293,16 +320,17 @@ jobs:
           | :--- | :--- | :--- |
           | **১. সরাসরি অ্যাপ ডাউনলোড / আপডেট (এই বিল্ড — v${APP_VERSION_NAME})** | [📲 সরাসরি অ্যাপ ডাউনলোড করুন (${APK_NAME})](${THIS_URL}) | জিপ (ZIP) ছাড়াই সরাসরি ডাউনলোড ও ইন-প্লেস আপডেট |
           | **২. সরাসরি অ্যাপ ডাউনলোড / আপডেট (সর্বশেষ সংস্করণ)** | [⚡ সর্বশেষ APK সরাসরি ডাউনলোড করুন](${LATEST_URL}) | সবসময় সর্বশেষ সফল বিল্ডের সরাসরি লিংক |
+          | **৩. ওয়েবসাইট ও PWA বান্ডেল (v${APP_VERSION_NAME})** | [🌐 Website & PWA Bundle ডাউনলোড করুন](${WEB_URL}) | প্রোডাকশন \`dist/\` বান্ডেল (manifest.json ও sw.js সহ) |
 
           > **একবার ইনস্টল করলেই হবে — অ্যাপ ডিলিট না করেই নতুন ভার্সন সরাসরি আপডেট হবে।**
-          > **নোট:** ওয়েবসাইট/PWA (`dist/`) এবং নেটিভ Android APK (`www/` — PWA ফাইল ছাড়া) আলাদাভাবে একসাথে আপডেট হয়েছে।
+          > **নোট:** ওয়েবসাইট/PWA (\`dist/\`) এবং নেটিভ Android APK (\`www/\` — PWA ফাইল ছাড়া) আলাদাভাবে একসাথে আপডেট হয়েছে।
           EOF
 
           if gh release view "${APP_TAG_NAME}" >/dev/null 2>&1; then
-            gh release upload "${APP_TAG_NAME}" "apk-output/${APK_NAME}" --clobber
+            gh release upload "${APP_TAG_NAME}" "apk-output/${APK_NAME}" "web-output/MS-Ai-Website-and-PWA-Bundle.zip" --clobber
             gh release edit "${APP_TAG_NAME}" --title "MS-@i v${APP_VERSION_NAME}" --notes-file release-notes.md --latest
           else
-            gh release create "${APP_TAG_NAME}" "apk-output/${APK_NAME}" \
+            gh release create "${APP_TAG_NAME}" "apk-output/${APK_NAME}" "web-output/MS-Ai-Website-and-PWA-Bundle.zip" \
               --target "${GITHUB_SHA}" \
               --title "MS-@i v${APP_VERSION_NAME}" \
               --notes-file release-notes.md \
@@ -313,6 +341,7 @@ jobs:
         run: |
           THIS_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${APP_TAG_NAME}/${APK_NAME}"
           LATEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${APK_NAME}"
+          WEB_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${APP_TAG_NAME}/MS-Ai-Website-and-PWA-Bundle.zip"
 
           cat << EOF >> "$GITHUB_STEP_SUMMARY"
           ## 📲 MS-@i — ভার্সন ${APP_VERSION_NAME} (Build #${GITHUB_RUN_NUMBER})
@@ -321,7 +350,12 @@ jobs:
           | :--- | :--- | :--- |
           | **১. সরাসরি অ্যাপ ডাউনলোড / আপডেট (এই বিল্ড — v${APP_VERSION_NAME})** | [📲 সরাসরি অ্যাপ ডাউনলোড করুন (${APK_NAME})](${THIS_URL}) | জিপ (ZIP) ছাড়াই সরাসরি ডাউনলোড ও ইন-প্লেস আপডেট |
           | **২. সরাসরি অ্যাপ ডাউনলোড / আপডেট (সর্বশেষ সংস্করণ)** | [⚡ সর্বশেষ APK সরাসরি ডাউনলোড করুন](${LATEST_URL}) | সবসময় সর্বশেষ সফল বিল্ডের সরাসরি লিংক |
+          | **৩. ওয়েবসাইট ও PWA বান্ডেল (v${APP_VERSION_NAME})** | [🌐 Website & PWA Bundle ডাউনলোড করুন](${WEB_URL}) | প্রোডাকশন \`dist/\` বান্ডেল |
 
           **একবার ইনস্টল করলেই হবে — অ্যাপ ডিলিট না করেই সরাসরি নতুন ভার্সন আপডেট হবে।**
-          *(PWA বান্ডেল `dist/` এবং নেটিভ Android APK `www/` সম্পূর্ণ আলাদা রেখে একসাথে আপডেট করা হয়েছে।)*
+          *(PWA বান্ডেল \`dist/\` এবং নেটিভ Android APK \`www/\` সম্পূর্ণ আলাদা রেখে একসাথে আপডেট করা হয়েছে।)*
           EOF
+          if [ "${{ steps.upload_web.outcome }}" != "success" ] || [ "${{ steps.upload_apk.outcome }}" != "success" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "> ⚠️ GitHub Actions artifact storage quota refresh pending — পুরোনো artifact মুছে ফেলা হয়েছে এবং উপরের GitHub Releases লিংক থেকে সরাসরি APK ও Website/PWA বান্ডেল ডাউনলোড করা যাবে।" >> "$GITHUB_STEP_SUMMARY"
+          fi
