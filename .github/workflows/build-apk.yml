@@ -155,54 +155,48 @@ jobs:
       - name: Configure Android Manifest, Version & Launcher Icons (Safe Mode)
         run: node scripts/configure-android-project.mjs
 
-      - name: Restore Persistent Signing Keystore Cache (Ensures In-Place Updates)
-        uses: actions/cache@v5
-        with:
-          path: ~/.msai-keystore
-          key: ms-ai-release-keystore-v1-${{ github.run_id }}
-          restore-keys: |
-            ms-ai-release-keystore-v1-
-
-      - name: Prepare Consistent Android Signing Keystore
+      - name: Prepare Android Signing Keystore (Secrets Only — No Hardcoded Passwords)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          mkdir -p ~/.msai-keystore
-          CACHE_KS="$HOME/.msai-keystore/ms-ai-release.keystore"
           APP_KS="$PWD/android/app/ms-ai-release.keystore"
 
           if [ -n "$KEYSTORE_BASE64" ]; then
+            if [ -z "$KEYSTORE_PASSWORD" ]; then
+              echo "::error::KEYSTORE_BASE64 is set but KEYSTORE_PASSWORD secret is missing."
+              exit 1
+            fi
+            SIGN_STORE_PASS="$KEYSTORE_PASSWORD"
+            SIGN_KEY_ALIAS="${KEY_ALIAS:-msai}"
+            SIGN_KEY_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
             echo "Using permanent signing keystore from GitHub Secrets."
             echo "$KEYSTORE_BASE64" | base64 --decode > "$APP_KS"
-            echo "SIGN_STORE_PASS=${KEYSTORE_PASSWORD:-msai123456}" >> "$GITHUB_ENV"
-            echo "SIGN_KEY_ALIAS=${KEY_ALIAS:-msai}" >> "$GITHUB_ENV"
-            echo "SIGN_KEY_PASS=${KEY_PASSWORD:-msai123456}" >> "$GITHUB_ENV"
-          elif [ -f "$CACHE_KS" ]; then
-            echo "Reusing cached persistent signing keystore for seamless in-place updates."
-            cp "$CACHE_KS" "$APP_KS"
-            echo "SIGN_STORE_PASS=msai123456" >> "$GITHUB_ENV"
-            echo "SIGN_KEY_ALIAS=msai" >> "$GITHUB_ENV"
-            echo "SIGN_KEY_PASS=msai123456" >> "$GITHUB_ENV"
+            chmod 600 "$APP_KS"
           else
-            echo "Generating new RSA-2048 V1/V2/V3 Release Signing Keystore and saving to persistent cache..."
-            keytool -genkeypair -v \
-              -keystore "$CACHE_KS" \
-              -alias msai \
+            echo "::warning::KEYSTORE_BASE64 secret is not configured. Using a temporary build-only keystore with a random password. Add KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD in GitHub Secrets for permanent in-place updates."
+            SIGN_STORE_PASS="$(openssl rand -hex 24)"
+            SIGN_KEY_PASS="$SIGN_STORE_PASS"
+            SIGN_KEY_ALIAS="msai-temp"
+            echo "::add-mask::${SIGN_STORE_PASS}"
+            export SIGN_STORE_PASS SIGN_KEY_PASS
+            keytool -genkeypair -noprompt \
+              -keystore "$APP_KS" \
+              -alias "$SIGN_KEY_ALIAS" \
               -keyalg RSA \
               -keysize 2048 \
-              -validity 10000 \
-              -storepass msai123456 \
-              -keypass msai123456 \
+              -validity 365 \
+              -storepass:env SIGN_STORE_PASS \
+              -keypass:env SIGN_KEY_PASS \
               -dname "CN=MS-Ai, OU=Mobile, O=MS-Ai, L=Dhaka, S=Dhaka, C=BD"
-            cp "$CACHE_KS" "$APP_KS"
-            echo "SIGN_STORE_PASS=msai123456" >> "$GITHUB_ENV"
-            echo "SIGN_KEY_ALIAS=msai" >> "$GITHUB_ENV"
-            echo "SIGN_KEY_PASS=msai123456" >> "$GITHUB_ENV"
+            chmod 600 "$APP_KS"
           fi
           echo "SIGN_KEYSTORE_PATH=${APP_KS}" >> "$GITHUB_ENV"
+          echo "SIGN_KEY_ALIAS=${SIGN_KEY_ALIAS}" >> "$GITHUB_ENV"
+          echo "SIGN_STORE_PASS=${SIGN_STORE_PASS}" >> "$GITHUB_ENV"
+          echo "SIGN_KEY_PASS=${SIGN_KEY_PASS}" >> "$GITHUB_ENV"
 
       - name: Build & Sign Native Android Release APK
         working-directory: android
@@ -256,17 +250,17 @@ jobs:
             if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
               "$APKSIGNER" sign \
                 --ks "${SIGN_KEYSTORE_PATH}" \
-                --ks-pass "pass:${SIGN_STORE_PASS}" \
+                --ks-pass env:SIGN_STORE_PASS \
                 --ks-key-alias "${SIGN_KEY_ALIAS}" \
-                --key-pass "pass:${SIGN_KEY_PASS}" \
+                --key-pass env:SIGN_KEY_PASS \
                 --out "$OUT_APK" \
                 "$ALIGNED_APK"
               rm -f "$ALIGNED_APK"
             else
               jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
                 -keystore "${SIGN_KEYSTORE_PATH}" \
-                -storepass "${SIGN_STORE_PASS}" \
-                -keypass "${SIGN_KEY_PASS}" \
+                -storepass:env SIGN_STORE_PASS \
+                -keypass:env SIGN_KEY_PASS \
                 "$ALIGNED_APK" "${SIGN_KEY_ALIAS}"
               mv "$ALIGNED_APK" "$OUT_APK"
             fi
