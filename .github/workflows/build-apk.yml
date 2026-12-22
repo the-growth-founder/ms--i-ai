@@ -172,14 +172,20 @@ jobs:
             SIGN_STORE_PASS="$KEYSTORE_PASSWORD"
             SIGN_KEY_ALIAS="${KEY_ALIAS:-msai}"
             SIGN_KEY_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            SIGNING_MODE="permanent"
             echo "Using permanent signing keystore from GitHub Secrets."
-            echo "$KEYSTORE_BASE64" | base64 --decode > "$APP_KS"
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n \t' | base64 --decode > "$APP_KS"
+            if [ ! -s "$APP_KS" ]; then
+              echo "::error::Decoded KEYSTORE_BASE64 is empty or invalid."
+              exit 1
+            fi
             chmod 600 "$APP_KS"
           else
-            echo "::warning::KEYSTORE_BASE64 secret is not configured. Using a temporary build-only keystore with a random password. Add KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD in GitHub Secrets for permanent in-place updates."
+            echo "::warning::KEYSTORE_BASE64 secret is not configured. Using a temporary build-only keystore with a random password. Add KEYSTORE_BASE64 and KEYSTORE_PASSWORD in GitHub Secrets for permanent in-place updates."
             SIGN_STORE_PASS="$(openssl rand -hex 24)"
             SIGN_KEY_PASS="$SIGN_STORE_PASS"
             SIGN_KEY_ALIAS="msai-temp"
+            SIGNING_MODE="temporary"
             echo "::add-mask::${SIGN_STORE_PASS}"
             export SIGN_STORE_PASS SIGN_KEY_PASS
             keytool -genkeypair -noprompt \
@@ -197,6 +203,7 @@ jobs:
           echo "SIGN_KEY_ALIAS=${SIGN_KEY_ALIAS}" >> "$GITHUB_ENV"
           echo "SIGN_STORE_PASS=${SIGN_STORE_PASS}" >> "$GITHUB_ENV"
           echo "SIGN_KEY_PASS=${SIGN_KEY_PASS}" >> "$GITHUB_ENV"
+          echo "SIGNING_MODE=${SIGNING_MODE}" >> "$GITHUB_ENV"
 
       - name: Build & Sign Native Android Release APK
         working-directory: android
@@ -307,16 +314,22 @@ jobs:
           LATEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${APK_NAME}"
           WEB_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${APP_TAG_NAME}/MS-Ai-Website-and-PWA-Bundle.zip"
 
+          if [ "${SIGNING_MODE}" = "permanent" ]; then
+            UPDATE_NOTE="**একবার ইনস্টল করলেই হবে — অ্যাপ ডিলিট না করেই নতুন ভার্সন সরাসরি আপডেট হবে।**"
+          else
+            UPDATE_NOTE="**নোট:** এই বিল্ডটি অস্থায়ী সিগনেচারে তৈরি হয়েছে (GitHub Secrets-এ স্থায়ী Keystore সেট করা নেই)। ইন-প্লেস আপডেটের জন্য \`KEYSTORE_BASE64\` ও \`KEYSTORE_PASSWORD\` সেট করুন।"
+          fi
+
           cat << EOF > release-notes.md
           ### MS-@i — ভার্সন ${APP_VERSION_NAME} (Build #${GITHUB_RUN_NUMBER})
 
           | অপশন | ডাউনলোড লিংক | ধরন |
           | :--- | :--- | :--- |
-          | **১. সরাসরি অ্যাপ ডাউনলোড / আপডেট (এই বিল্ড — v${APP_VERSION_NAME})** | [📲 সরাসরি অ্যাপ ডাউনলোড করুন (${APK_NAME})](${THIS_URL}) | জিপ (ZIP) ছাড়াই সরাসরি ডাউনলোড ও ইন-প্লেস আপডেট |
+          | **১. সরাসরি অ্যাপ ডাউনলোড / আপডেট (এই বিল্ড — v${APP_VERSION_NAME})** | [📲 সরাসরি অ্যাপ ডাউনলোড করুন (${APK_NAME})](${THIS_URL}) | জিপ (ZIP) ছাড়াই সরাসরি APK ডাউনলোড |
           | **২. সরাসরি অ্যাপ ডাউনলোড / আপডেট (সর্বশেষ সংস্করণ)** | [⚡ সর্বশেষ APK সরাসরি ডাউনলোড করুন](${LATEST_URL}) | সবসময় সর্বশেষ সফল বিল্ডের সরাসরি লিংক |
           | **৩. ওয়েবসাইট ও PWA বান্ডেল (v${APP_VERSION_NAME})** | [🌐 Website & PWA Bundle ডাউনলোড করুন](${WEB_URL}) | প্রোডাকশন \`dist/\` বান্ডেল (manifest.json ও sw.js সহ) |
 
-          > **একবার ইনস্টল করলেই হবে — অ্যাপ ডিলিট না করেই নতুন ভার্সন সরাসরি আপডেট হবে।**
+          > ${UPDATE_NOTE}
           > **নোট:** ওয়েবসাইট/PWA (\`dist/\`) এবং নেটিভ Android APK (\`www/\` — PWA ফাইল ছাড়া) আলাদাভাবে একসাথে আপডেট হয়েছে।
           EOF
 
@@ -337,16 +350,22 @@ jobs:
           LATEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${APK_NAME}"
           WEB_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${APP_TAG_NAME}/MS-Ai-Website-and-PWA-Bundle.zip"
 
+          if [ "${SIGNING_MODE}" = "permanent" ]; then
+            UPDATE_NOTE="**একবার ইনস্টল করলেই হবে — অ্যাপ ডিলিট না করেই সরাসরি নতুন ভার্সন আপডেট হবে।**"
+          else
+            UPDATE_NOTE="**নোট:** এই বিল্ডটি অস্থায়ী সিগনেচারে তৈরি হয়েছে (স্থায়ী Keystore Secret সেট করা নেই)।"
+          fi
+
           cat << EOF >> "$GITHUB_STEP_SUMMARY"
           ## 📲 MS-@i — ভার্সন ${APP_VERSION_NAME} (Build #${GITHUB_RUN_NUMBER})
 
           | অপশন | ডাউনলোড লিংক | ধরন |
           | :--- | :--- | :--- |
-          | **১. সরাসরি অ্যাপ ডাউনলোড / আপডেট (এই বিল্ড — v${APP_VERSION_NAME})** | [📲 সরাসরি অ্যাপ ডাউনলোড করুন (${APK_NAME})](${THIS_URL}) | জিপ (ZIP) ছাড়াই সরাসরি ডাউনলোড ও ইন-প্লেস আপডেট |
+          | **১. সরাসরি অ্যাপ ডাউনলোড / আপডেট (এই বিল্ড — v${APP_VERSION_NAME})** | [📲 সরাসরি অ্যাপ ডাউনলোড করুন (${APK_NAME})](${THIS_URL}) | জিপ (ZIP) ছাড়াই সরাসরি APK ডাউনলোড |
           | **২. সরাসরি অ্যাপ ডাউনলোড / আপডেট (সর্বশেষ সংস্করণ)** | [⚡ সর্বশেষ APK সরাসরি ডাউনলোড করুন](${LATEST_URL}) | সবসময় সর্বশেষ সফল বিল্ডের সরাসরি লিংক |
           | **৩. ওয়েবসাইট ও PWA বান্ডেল (v${APP_VERSION_NAME})** | [🌐 Website & PWA Bundle ডাউনলোড করুন](${WEB_URL}) | প্রোডাকশন \`dist/\` বান্ডেল |
 
-          **একবার ইনস্টল করলেই হবে — অ্যাপ ডিলিট না করেই সরাসরি নতুন ভার্সন আপডেট হবে।**
+          ${UPDATE_NOTE}
           *(PWA বান্ডেল \`dist/\` এবং নেটিভ Android APK \`www/\` সম্পূর্ণ আলাদা রেখে একসাথে আপডেট করা হয়েছে।)*
           EOF
           if [ "${{ steps.upload_web.outcome }}" != "success" ] || [ "${{ steps.upload_apk.outcome }}" != "success" ]; then
