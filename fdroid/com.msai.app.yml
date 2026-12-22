@@ -1,0 +1,41 @@
+# F-Droid metadata template for MS-@i (com.msai.app)
+# Before submitting to https://gitlab.com/fdroid/fdroiddata:
+# 1. Make your GitHub repository Public.
+# 2. Replace <YOUR_GITHUB_USERNAME> and <YOUR_REPO_NAME> below.
+# 3. Replace <VERSION_TAG> (e.g. v1.35) and <COMMIT_SHA> with a real release tag and commit.
+# 4. Note: F-Droid builds APKs from source without pre-built binaries or proprietary SDKs.
+#    You may also commit the generated `android/` Gradle project or keep build steps reproducible in `build:`.
+
+Categories:
+  - Writing
+  - Internet
+License: GPL-3.0-only
+AuthorName: MS-@i Contributors
+AuthorEmail: ssaokatsarkar@gmail.com
+SourceCode: https://github.com/<YOUR_GITHUB_USERNAME>/<YOUR_REPO_NAME>
+IssueTracker: https://github.com/<YOUR_GITHUB_USERNAME>/<YOUR_REPO_NAME>/issues
+
+AutoName: MS-@i
+
+RepoType: git
+Repo: https://github.com/<YOUR_GITHUB_USERNAME>/<YOUR_REPO_NAME>.git
+
+Builds:
+  - versionName: '1.35'
+    versionCode: 10035
+    commit: <COMMIT_SHA>
+    srclibs:
+      - capacitor@7.0.0
+    prebuild:
+      - npm install --legacy-peer-deps --no-audit --no-fund
+      - CAPACITOR_BUILD=true npm run build
+      - npx cap add android
+      - npx cap sync android
+      - node scripts/configure-android-project.mjs
+    gradle:
+      - yes
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: '1.35'
+CurrentVersionCode: 10035
